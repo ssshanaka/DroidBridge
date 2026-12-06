@@ -34,10 +34,56 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
         }
     }
 
-    suspend fun injectTap(x: Float, y: Float): Boolean {
+    private fun resolveCoords(rawX: Float, rawY: Float, normalized: Boolean): Pair<Float, Float> {
+        val dm = resources.displayMetrics
+        return if (normalized) {
+            (rawX.coerceIn(0f, 1f) * dm.widthPixels) to (rawY.coerceIn(0f, 1f) * dm.heightPixels)
+        } else {
+            rawX.coerceIn(0f, dm.widthPixels.toFloat()) to rawY.coerceIn(0f, dm.heightPixels.toFloat())
+        }
+    }
+
+    suspend fun injectTap(x: Float, y: Float, normalized: Boolean = false): Boolean {
+        val (px, py) = resolveCoords(x, y, normalized)
+        return dispatchPathStroke(
+            Path().apply { moveTo(px, py) },
+            durationMs = 60L
+        )
+    }
+
+    suspend fun injectLongPress(
+        x: Float,
+        y: Float,
+        durationMs: Long = 600L,
+        normalized: Boolean = false
+    ): Boolean {
+        val (px, py) = resolveCoords(x, y, normalized)
+        return dispatchPathStroke(
+            Path().apply { moveTo(px, py) },
+            durationMs = durationMs.coerceIn(300L, 2500L)
+        )
+    }
+
+    suspend fun injectSwipe(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long = 280L,
+        normalized: Boolean = false
+    ): Boolean {
+        val (startX, startY) = resolveCoords(x1, y1, normalized)
+        val (endX, endY) = resolveCoords(x2, y2, normalized)
+        val path = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
+        }
+        return dispatchPathStroke(path, durationMs = durationMs.coerceIn(50L, 2000L))
+    }
+
+    private suspend fun dispatchPathStroke(path: Path, durationMs: Long): Boolean {
         val deferred = CompletableDeferred<Boolean>()
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val dispatched = dispatchGesture(
             gesture,
@@ -54,6 +100,25 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
         )
         if (!dispatched) return false
         return deferred.await()
+    }
+
+    fun pressGlobalKey(key: String): Boolean {
+        return when (key.trim().uppercase()) {
+            "BACK" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            "HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
+            "RECENTS", "APP_SWITCH" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            "NOTIFICATIONS" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            "QUICK_SETTINGS" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            "ENTER", "IME_ENTER" -> {
+                val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                } else {
+                    focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+            }
+            else -> false
+        }
     }
 
     fun injectText(text: String): Boolean {

@@ -408,9 +408,14 @@ fun IdeConnectGuideSheet(
             // Step 3
             GuideStepContainer(
                 stepNumber = "3",
-                title = "Send the Sample Prompt & Build (${frameworkPreset.shortLabel})",
-                description = "Paste the generated Sample Agent Prompt into your IDE chat. The agent will pair, compile your app, push the APK to your confirmation sheet, launch it, and stream live logs back."
+                title = "Send Prompt or Connect Your IDE Extension (${frameworkPreset.shortLabel})",
+                description = "Paste the Sample Agent Prompt into your IDE chat—or point your IDE runtime extension at ws://$localIp:$wsPort/ws (DBSF live screen stream + normalized gestures) and POST http://$localIp:$httpMcpPort/api/stage/render for instant zero-APK UI previews."
             ) {
+                MonospaceEndpointRow(
+                    label = "Live Stage Render & Hot-Reload HTTP Endpoints",
+                    value = "http://$localIp:$httpMcpPort/api/stage/render  |  /api/stage/reload",
+                    onCopied = { onCopyFeedback("Copied Stage endpoints") }
+                )
                 Button(
                     onClick = {
                         clipboard.setText(AnnotatedString(samplePrompt))

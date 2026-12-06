@@ -18,17 +18,21 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import com.example.R
+import com.example.protocol.DbsfFrameHeader
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 object MediaProjectionHolder {
     private val _isGranted = MutableStateFlow(false)
@@ -36,6 +40,12 @@ object MediaProjectionHolder {
 
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
+
+    private val _isStreaming = MutableStateFlow(false)
+    val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
+
+    private val _streamFps = MutableStateFlow(0)
+    val streamFps: StateFlow<Int> = _streamFps.asStateFlow()
 
     var resultCode: Int = Activity.RESULT_CANCELED
     var resultData: Intent? = null
@@ -49,6 +59,11 @@ object MediaProjectionHolder {
     fun setRecording(recording: Boolean) {
         _isRecording.value = recording
     }
+
+    fun setStreaming(streaming: Boolean, fps: Int = 0) {
+        _isStreaming.value = streaming
+        _streamFps.value = if (streaming) fps else 0
+    }
 }
 
 class ScreenCaptureService : Service() {
@@ -57,6 +72,21 @@ class ScreenCaptureService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var mediaRecorder: MediaRecorder? = null
     private var currentRecordingFile: File? = null
+
+    private var streamDisplay: VirtualDisplay? = null
+    private var streamReader: ImageReader? = null
+    private var streamThread: HandlerThread? = null
+    private var streamHandler: Handler? = null
+    private val streamStopping = AtomicBoolean(false)
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            stopScreenStream()
+            stopRecording()
+            mediaProjection = null
+            MediaProjectionHolder.setProjectionGrant(Activity.RESULT_CANCELED, null)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,7 +97,7 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = buildNotification("Screen capture channel ready")
+        val notification = buildNotification("Screen capture & live stream channel ready")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -82,7 +112,9 @@ class ScreenCaptureService : Service() {
         val data = MediaProjectionHolder.resultData
         if (code == Activity.RESULT_OK && data != null && mediaProjection == null) {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjection = mpm.getMediaProjection(code, data)
+            mediaProjection = mpm.getMediaProjection(code, data)?.also { proj ->
+                proj.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
+            }
         }
         return START_NOT_STICKY
     }
@@ -133,6 +165,109 @@ class ScreenCaptureService : Service() {
         }, Handler(Looper.getMainLooper()))
 
         return deferred.await()
+    }
+
+    fun startScreenStream(
+        fps: Int = 15,
+        quality: Int = 65,
+        maxWidth: Int = 540,
+        onDbsfFrame: (ByteArray) -> Unit
+    ): Result<Pair<Int, Int>> {
+        val projection = mediaProjection
+            ?: return Result.failure(IllegalStateException("MediaProjection not granted"))
+
+        stopScreenStream()
+        streamStopping.set(false)
+
+        return runCatching {
+            val clampedFps = fps.coerceIn(2, 30)
+            val clampedQuality = quality.coerceIn(25, 95)
+            val metrics = resources.displayMetrics
+            val rawW = metrics.widthPixels.coerceAtMost(maxWidth.coerceIn(240, 1080))
+            val width = (rawW and 0xFFFFFFFE.toInt()).coerceAtLeast(240)
+            val rawH = (metrics.heightPixels * (width.toFloat() / metrics.widthPixels)).toInt()
+            val height = (rawH and 0xFFFFFFFE.toInt()).coerceAtLeast(240)
+            val minIntervalMs = (1000L / clampedFps).coerceAtLeast(33L)
+            val lastEmittedMs = AtomicLong(0L)
+
+            val thread = HandlerThread("DroidBridgeScreenStream").apply { start() }
+            val handler = Handler(thread.looper)
+            streamThread = thread
+            streamHandler = handler
+
+            val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            streamReader = reader
+
+            reader.setOnImageAvailableListener({ r ->
+                if (streamStopping.get()) return@setOnImageAvailableListener
+                val image = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                try {
+                    val now = System.currentTimeMillis()
+                    val prev = lastEmittedMs.get()
+                    if (now - prev < minIntervalMs) {
+                        return@setOnImageAvailableListener
+                    }
+                    lastEmittedMs.set(now)
+
+                    val plane = image.planes[0]
+                    val buffer = plane.buffer
+                    val pixelStride = plane.pixelStride
+                    val rowStride = plane.rowStride
+                    val rowPadding = rowStride - pixelStride * width
+                    val paddedWidth = width + rowPadding / pixelStride
+                    val bmp = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+                    bmp.copyPixelsFromBuffer(buffer)
+                    val cropped = if (paddedWidth != width) {
+                        Bitmap.createBitmap(bmp, 0, 0, width, height).also { bmp.recycle() }
+                    } else {
+                        bmp
+                    }
+                    val baos = ByteArrayOutputStream(24_576)
+                    cropped.compress(Bitmap.CompressFormat.JPEG, clampedQuality, baos)
+                    cropped.recycle()
+
+                    val dbsfPacket = DbsfFrameHeader.encodeFrame(
+                        width = width,
+                        height = height,
+                        timestampMs = now,
+                        jpegBytes = baos.toByteArray()
+                    )
+                    onDbsfFrame(dbsfPacket)
+                } catch (_: Throwable) {
+                    // Ignore transient frame recycle races during stop
+                } finally {
+                    runCatching { image.close() }
+                }
+            }, handler)
+
+            streamDisplay = projection.createVirtualDisplay(
+                "DroidBridgeLiveStream",
+                width,
+                height,
+                metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler
+            )
+            MediaProjectionHolder.setStreaming(true, clampedFps)
+            width to height
+        }.onFailure {
+            stopScreenStream()
+        }
+    }
+
+    fun stopScreenStream() {
+        streamStopping.set(true)
+        runCatching { streamDisplay?.release() }
+        runCatching { streamReader?.setOnImageAvailableListener(null, null) }
+        runCatching { streamReader?.close() }
+        runCatching { streamThread?.quitSafely() }
+        streamDisplay = null
+        streamReader = null
+        streamThread = null
+        streamHandler = null
+        MediaProjectionHolder.setStreaming(false, 0)
     }
 
     fun startRecording(): Result<File> {
@@ -216,7 +351,9 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onDestroy() {
+        stopScreenStream()
         stopRecording()
+        runCatching { mediaProjection?.unregisterCallback(projectionCallback) }
         mediaProjection?.stop()
         mediaProjection = null
         if (instance === this) instance = null

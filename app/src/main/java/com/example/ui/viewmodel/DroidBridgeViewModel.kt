@@ -27,6 +27,7 @@ import com.example.protocol.LogChannel
 import com.example.protocol.LogLevel
 import com.example.protocol.PendingApkInstall
 import com.example.protocol.PerfSnapshot
+import com.example.protocol.StageRenderState
 import com.example.protocol.UnifiedLogEvent
 import com.example.service.BridgeForegroundService
 import com.example.service.DroidBridgeAccessibilityService
@@ -121,6 +122,10 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
     val pendingApkInstall: StateFlow<PendingApkInstall?> = coordinator.pendingApkInstall
     val lastScreenshotBase64: StateFlow<String?> = coordinator.lastScreenshotBase64
     val isRecordingScreen: StateFlow<Boolean> = MediaProjectionHolder.isRecording
+    val isStreamingScreen: StateFlow<Boolean> = MediaProjectionHolder.isStreaming
+    val streamFps: StateFlow<Int> = MediaProjectionHolder.streamFps
+    val stageState: StateFlow<StageRenderState> = coordinator.stageRenderState
+    val stageFocusTrigger: StateFlow<Int> = coordinator.stageFocusTrigger
     val statusBannerMessage: StateFlow<String?> = coordinator.statusBannerMessage
 
     val logs: StateFlow<List<UnifiedLogEvent>> = coordinator.telemetryEngine.logs
@@ -274,6 +279,92 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
             val action = if (MediaProjectionHolder.isRecording.value) "stop" else "start"
             coordinator.handleRecordScreen(action, 15)
         }
+    }
+
+    fun toggleScreenStream(fps: Int = 15) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val action = if (MediaProjectionHolder.isStreaming.value) "stop" else "start"
+            val res = coordinator.handleStreamScreen(action, fps = fps, quality = 65, maxWidth = 540)
+            if (!res.optBoolean("ok", false)) {
+                coordinator.telemetryEngine.recordExternalLog(
+                    UnifiedLogEvent(
+                        channel = LogChannel.AGENT,
+                        level = LogLevel.WARN,
+                        tag = "LiveMirror",
+                        processName = app.packageName,
+                        message = res.optString("error", "Live screen stream unavailable")
+                    ),
+                    coordinator.hasAnyActiveConnection()
+                )
+            }
+        }
+    }
+
+    fun onStageInteraction(componentId: String, action: String, stateKey: String?, value: Any?) {
+        coordinator.onStageWidgetInteraction(componentId, action, stateKey, value)
+    }
+
+    fun triggerHotReload() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preset = settings.value.frameworkPreset
+            val fw = when (preset) {
+                TargetFrameworkPreset.REACT_NATIVE -> "react_native"
+                TargetFrameworkPreset.FLUTTER -> "flutter"
+                else -> "compose_stage"
+            }
+            val res = coordinator.handleHotReload(fw, null)
+            coordinator.telemetryEngine.recordExternalLog(
+                UnifiedLogEvent(
+                    channel = LogChannel.AGENT,
+                    level = LogLevel.INFO,
+                    tag = "HotReload",
+                    processName = "LiveStage",
+                    message = res.optString("note", "Reload signal sent")
+                ),
+                coordinator.hasAnyActiveConnection()
+            )
+        }
+    }
+
+    fun clearStage() = coordinator.clearStage()
+
+    fun loadStageTemplate(templateId: String) {
+        val startNs = System.nanoTime()
+        val (title, framework, tree, state) = when (templateId) {
+            "rn_profile" -> listOf(
+                "RN Profile Card",
+                "react_native",
+                """{"type":"column","spacing":12,"children":[{"type":"card","spacing":10,"children":[{"type":"row","spacing":10,"children":[{"type":"icon","name":"star","size":26,"color":"#2563EB"},{"type":"column","weight":1,"spacing":2,"children":[{"type":"text","text":"{{username}}","style":"title","bold":true},{"type":"text","text":"Metro Hot-Reload Preview","style":"label","color":"#64748B"}]}]},{"type":"divider"},{"type":"switch","id":"live_sync_switch","state_key":"liveSync","label":"Auto-Push IDE Save Patches"},{"type":"switch","id":"verbose_js_switch","state_key":"verboseJs","label":"Stream ReactNativeJS Verbose Logs"},{"type":"row","spacing":8,"children":[{"type":"button","id":"save_profile_btn","text":"Emit Interaction Event","weight":1},{"type":"outlined_button","id":"reset_btn","text":"Reset","state_key":"liveSync","set_value":true}]}]}]}""",
+                """{"username":"Alex • React Native Dev","liveSync":true,"verboseJs":false}"""
+            )
+            "flutter_checkout" -> listOf(
+                "Flutter Checkout Preview",
+                "flutter",
+                """{"type":"column","spacing":12,"children":[{"type":"card","spacing":10,"children":[{"type":"row","spacing":8,"children":[{"type":"icon","name":"bolt","size":24,"color":"#059669"},{"type":"text","text":"Instant Order Card ({{qty}} items)","style":"title","bold":true}]},{"type":"slider","id":"qty_slider","state_key":"qty","label":"Quantity","min":1,"max":10},{"type":"progress","value":0.75},{"type":"text","text":"Coupon Code: {{coupon}}","style":"mono","color":"#2563EB"},{"type":"text_field","id":"coupon_input","state_key":"coupon","label":"Promo Code","placeholder":"STUDIO25"},{"type":"button","id":"checkout_btn","text":"Test Checkout Tap"}]}]}""",
+                """{"qty":3,"coupon":"STUDIO25"}"""
+            )
+            else -> listOf(
+                "Compose Instant Stage",
+                "compose_json",
+                """{"type":"column","spacing":12,"children":[{"type":"card","spacing":10,"children":[{"type":"row","spacing":10,"children":[{"type":"icon","name":"code","size":26,"color":"#2563EB"},{"type":"column","weight":1,"spacing":2,"children":[{"type":"text","text":"Live Compose Counter: {{count}}","style":"headline","bold":true},{"type":"text","text":"Hello, {{greeting}}! Zero-APK instant UI.","style":"body","color":"#64748B"}]}]},{"type":"text_field","id":"greeting_input","state_key":"greeting","label":"Live State Binding","placeholder":"Type a name..."},{"type":"row","spacing":8,"children":[{"type":"button","id":"inc_btn","text":"Increment (+1)","state_key":"count","increment_by":1,"weight":1},{"type":"outlined_button","id":"reset_counter_btn","text":"Reset","state_key":"count","set_value":0}]},{"type":"flow_row","spacing":8,"children":[{"type":"chip","id":"chip_fast","state_key":"fastMode","label":"60fps Preview"},{"type":"chip","id":"chip_logs","state_key":"echoLogs","label":"Echo Stage Events"}]}]}]}""",
+                """{"count":1,"greeting":"Developer","fastMode":true,"echoLogs":true}"""
+            )
+        }
+        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        coordinator.applyLocalStageState(
+            StageRenderState(
+                revision = coordinator.stageRenderState.value.revision + 1,
+                title = title,
+                treeJson = tree,
+                stateJson = state,
+                themeJson = """{"primary":"#2563EB"}""",
+                renderTimeMs = elapsedMs,
+                sourceIde = "Local Sample",
+                framework = framework,
+                updatedAtMs = System.currentTimeMillis(),
+                lastEventSummary = "Loaded '$title' in ${elapsedMs}ms"
+            )
+        )
     }
 
     fun emitTestAgentLog() {

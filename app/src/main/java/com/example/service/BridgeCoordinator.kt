@@ -29,6 +29,7 @@ import com.example.protocol.LogLevel
 import com.example.protocol.PendingApkInstall
 import com.example.protocol.PerfSnapshot
 import com.example.protocol.ProtocolTypes
+import com.example.protocol.StageRenderState
 import com.example.protocol.UnifiedLogEvent
 import com.example.telemetry.TelemetryEngine
 import kotlinx.coroutines.CoroutineScope
@@ -45,11 +46,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 data class InstalledAppSummary(
     val packageName: String,
@@ -102,6 +108,19 @@ class BridgeCoordinator(
 
     private val _statusBannerMessage = MutableStateFlow<String?>(null)
     val statusBannerMessage: StateFlow<String?> = _statusBannerMessage.asStateFlow()
+
+    private val _stageRenderState = MutableStateFlow(StageRenderState())
+    val stageRenderState: StateFlow<StageRenderState> = _stageRenderState.asStateFlow()
+
+    private val _stageFocusTrigger = MutableStateFlow(0)
+    val stageFocusTrigger: StateFlow<Int> = _stageFocusTrigger.asStateFlow()
+
+    private val reloadHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .build()
+    }
 
     val allActiveSessions: StateFlow<List<ActiveSessionInfo>> = combine(
         embeddedServer.inboundSessions,
@@ -511,11 +530,91 @@ class BridgeCoordinator(
         }
     }
 
-    override suspend fun handleInjectTap(x: Float, y: Float): JSONObject {
+    override suspend fun handleStreamScreen(
+        action: String,
+        fps: Int,
+        quality: Int,
+        maxWidth: Int
+    ): JSONObject {
+        val captureService = ScreenCaptureService.instance
+            ?: return JSONObject().put("ok", false).put("error", "Grant Screen Capture permission in Guided Setup first.")
+
+        return if (action.equals("stop", ignoreCase = true)) {
+            captureService.stopScreenStream()
+            val obj = JSONObject().apply {
+                put("ok", true)
+                put("streaming", false)
+            }
+            broadcastBoth(ProtocolTypes.STREAM_STATUS, obj)
+            obj
+        } else {
+            val res = captureService.startScreenStream(
+                fps = fps,
+                quality = quality,
+                maxWidth = maxWidth
+            ) { dbsfFrame ->
+                embeddedServer.broadcastBinary(dbsfFrame)
+                if (outboundClient.connectionState.value == OutboundConnectionState.CONNECTED) {
+                    outboundClient.sendBinary(dbsfFrame)
+                }
+            }
+            if (res.isSuccess) {
+                val (w, h) = res.getOrThrow()
+                val obj = JSONObject().apply {
+                    put("ok", true)
+                    put("streaming", true)
+                    put("format", "dbsf_jpeg")
+                    put("width", w)
+                    put("height", h)
+                    put("fps", fps.coerceIn(2, 30))
+                }
+                broadcastBoth(ProtocolTypes.STREAM_STATUS, obj)
+                obj
+            } else {
+                JSONObject().put("ok", false).put("error", res.exceptionOrNull()?.message ?: "Failed to start stream")
+            }
+        }
+    }
+
+    override suspend fun handleInjectTap(x: Float, y: Float, normalized: Boolean): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        val ok = acc.injectTap(x, y)
-        return JSONObject().put("ok", ok).put("x", x).put("y", y)
+        val ok = acc.injectTap(x, y, normalized)
+        return JSONObject().put("ok", ok).put("x", x).put("y", y).put("normalized", normalized)
+    }
+
+    override suspend fun handleInjectSwipe(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long,
+        normalized: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        val ok = acc.injectSwipe(x1, y1, x2, y2, durationMs, normalized)
+        return JSONObject().apply {
+            put("ok", ok)
+            put("x1", x1)
+            put("y1", y1)
+            put("x2", x2)
+            put("y2", y2)
+            put("duration_ms", durationMs)
+            put("normalized", normalized)
+        }
+    }
+
+    override suspend fun handleInjectLongPress(
+        x: Float,
+        y: Float,
+        durationMs: Long,
+        normalized: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        val ok = acc.injectLongPress(x, y, durationMs, normalized)
+        return JSONObject().put("ok", ok).put("x", x).put("y", y).put("normalized", normalized)
     }
 
     override suspend fun handleInjectText(text: String): JSONObject {
@@ -523,6 +622,192 @@ class BridgeCoordinator(
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
         val ok = acc.injectText(text)
         return JSONObject().put("ok", ok).put("length", text.length)
+    }
+
+    override suspend fun handlePressKey(key: String): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        val ok = acc.pressGlobalKey(key)
+        return JSONObject().put("ok", ok).put("key", key.uppercase())
+    }
+
+    override suspend fun handleHotUiPatch(payload: JSONObject, sourceIde: String): JSONObject {
+        val startNs = System.nanoTime()
+        val treeObj = payload.optJSONObject("tree")
+            ?: payload.optString("tree").takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?: return JSONObject().put("ok", false).put("error", "Missing or invalid declarative 'tree' JSON")
+
+        val stateObj = payload.optJSONObject("state")
+            ?: payload.optString("state").takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val themeObj = payload.optJSONObject("theme")
+            ?: payload.optString("theme").takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+        val prev = _stageRenderState.value
+        val nextRev = prev.revision + 1
+        val title = payload.optString("title").takeIf { it.isNotBlank() } ?: prev.title
+        val framework = payload.optString("framework").takeIf { it.isNotBlank() } ?: "compose_json"
+        val mergedStateJson = stateObj?.toString() ?: prev.stateJson
+        val mergedThemeJson = themeObj?.toString() ?: prev.themeJson
+        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+
+        _stageRenderState.value = StageRenderState(
+            revision = nextRev,
+            title = title,
+            treeJson = treeObj.toString(),
+            stateJson = mergedStateJson,
+            themeJson = mergedThemeJson,
+            renderTimeMs = elapsedMs,
+            sourceIde = sourceIde,
+            framework = framework,
+            updatedAtMs = System.currentTimeMillis(),
+            lastEventSummary = "Rendered rev #$nextRev from $sourceIde (${elapsedMs}ms)"
+        )
+
+        if (payload.optBoolean("focus_stage", false)) {
+            _stageFocusTrigger.value = _stageFocusTrigger.value + 1
+        }
+
+        telemetryEngine.recordExternalLog(
+            UnifiedLogEvent(
+                channel = LogChannel.AGENT,
+                level = LogLevel.INFO,
+                tag = "LiveStage",
+                processName = sourceIde,
+                message = "Patched Live Stage rev #$nextRev '$title' in ${elapsedMs}ms"
+            ),
+            hasAnyActiveConnection()
+        )
+
+        return JSONObject().apply {
+            put("ok", true)
+            put("revision", nextRev)
+            put("title", title)
+            put("render_time_ms", elapsedMs)
+        }
+    }
+
+    override suspend fun handleHotReload(framework: String, devServerUrl: String?): JSONObject {
+        val normFw = framework.trim().lowercase()
+        val settings = repository.settings.first()
+        val targetUrl = devServerUrl?.takeIf { it.isNotBlank() } ?: when {
+            normFw.contains("react") || normFw == "metro" -> "http://127.0.0.1:8081/reload"
+            settings.backendDebugUrl.isNotBlank() -> settings.backendDebugUrl
+            else -> ""
+        }
+
+        var httpCode = -1
+        var httpNote = "Dispatched reload notification to connected listeners"
+
+        if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
+            val callRes = runCatching {
+                val req = Request.Builder()
+                    .url(targetUrl)
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .build()
+                reloadHttpClient.newCall(req).execute().use { resp ->
+                    httpCode = resp.code
+                    httpNote = "HTTP ${resp.code} from $targetUrl"
+                }
+            }
+            if (callRes.isFailure) {
+                httpNote = "Dev server unreachable at $targetUrl (${callRes.exceptionOrNull()?.message}); emitted WS reload signal"
+            }
+        }
+
+        val eventPayload = JSONObject().apply {
+            put("framework", framework)
+            put("dev_server_url", targetUrl)
+            put("http_status", httpCode)
+            put("timestamp", System.currentTimeMillis())
+        }
+        broadcastBoth(ProtocolTypes.HOT_RELOAD_TRIGGER, eventPayload)
+
+        telemetryEngine.recordExternalLog(
+            UnifiedLogEvent(
+                channel = LogChannel.BACKEND,
+                level = if (httpCode in 200..299 || targetUrl.isBlank()) LogLevel.INFO else LogLevel.WARN,
+                tag = "HotReload",
+                processName = framework,
+                message = "$framework reload -> $httpNote"
+            ),
+            hasAnyActiveConnection()
+        )
+
+        return JSONObject().apply {
+            put("ok", true)
+            put("framework", framework)
+            put("target_url", targetUrl)
+            put("http_status", httpCode)
+            put("note", httpNote)
+        }
+    }
+
+    override suspend fun handleGetStageState(): JSONObject {
+        val st = _stageRenderState.value
+        return JSONObject().apply {
+            put("ok", true)
+            put("revision", st.revision)
+            put("title", st.title)
+            put("framework", st.framework)
+            put("render_time_ms", st.renderTimeMs)
+            put("source_ide", st.sourceIde)
+            put("updated_at_ms", st.updatedAtMs)
+            put("tree", runCatching { JSONObject(st.treeJson) }.getOrNull() ?: JSONObject.NULL)
+            put("state", runCatching { JSONObject(st.stateJson) }.getOrDefault(JSONObject()))
+            put("theme", runCatching { JSONObject(st.themeJson) }.getOrDefault(JSONObject()))
+        }
+    }
+
+    fun onStageWidgetInteraction(
+        componentId: String,
+        action: String,
+        stateKey: String? = null,
+        value: Any? = null
+    ) {
+        val cur = _stageRenderState.value
+        val updatedStateJson = if (!stateKey.isNullOrBlank()) {
+            val stateObj = runCatching { JSONObject(cur.stateJson) }.getOrDefault(JSONObject())
+            stateObj.put(stateKey, value ?: JSONObject.NULL)
+            stateObj.toString()
+        } else {
+            cur.stateJson
+        }
+
+        val summary = "$action on '$componentId'" + if (value != null) " -> $value" else ""
+        _stageRenderState.value = cur.copy(
+            stateJson = updatedStateJson,
+            lastEventSummary = summary
+        )
+
+        val payload = JSONObject().apply {
+            put("component_id", componentId)
+            put("action", action)
+            if (stateKey != null) put("state_key", stateKey)
+            if (value != null) put("value", value)
+            put("revision", cur.revision)
+            put("state", runCatching { JSONObject(updatedStateJson) }.getOrDefault(JSONObject()))
+            put("timestamp", System.currentTimeMillis())
+        }
+        broadcastBoth(ProtocolTypes.STAGE_INTERACTION, payload)
+
+        telemetryEngine.recordExternalLog(
+            UnifiedLogEvent(
+                channel = LogChannel.AGENT,
+                level = LogLevel.INFO,
+                tag = "StageEvent",
+                processName = "LiveStage",
+                message = summary
+            ),
+            hasAnyActiveConnection()
+        )
+    }
+
+    fun applyLocalStageState(state: StageRenderState) {
+        _stageRenderState.value = state
+    }
+
+    fun clearStage() {
+        _stageRenderState.value = StageRenderState()
     }
 
     override suspend fun handleRequestLogs(

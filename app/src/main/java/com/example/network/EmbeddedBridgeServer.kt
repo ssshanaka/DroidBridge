@@ -45,6 +45,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class BinaryTransferBuffer(
     val transferId: String,
@@ -298,6 +299,51 @@ class EmbeddedBridgeServer(
                 )
                 onExternalLogIngested(event)
                 writeHttpResponse(output, 200, "application/json", JSONObject().put("ok", true).toString().toByteArray())
+            }
+            request.method == "GET" && path == "/api/stage/state" -> {
+                val stateJson = dispatcher.handleGetStageState().toString()
+                writeHttpResponse(output, 200, "application/json", stateJson.toByteArray())
+            }
+            request.method == "POST" && path == "/api/stage/render" -> {
+                if (!isHttpAuthorized(request)) {
+                    writeHttpResponse(
+                        output,
+                        401,
+                        "application/json",
+                        JSONObject().put("ok", false).put("error", "Unauthorized").toString().toByteArray()
+                    )
+                } else {
+                    val obj = runCatching { JSONObject(String(bodyBytes, StandardCharsets.UTF_8)) }.getOrNull()
+                    if (obj == null) {
+                        writeHttpResponse(
+                            output,
+                            400,
+                            "application/json",
+                            JSONObject().put("ok", false).put("error", "Invalid JSON payload").toString().toByteArray()
+                        )
+                    } else {
+                        val res = dispatcher.handleHotUiPatch(obj, "HTTP ($remoteIp)")
+                        _protocolEvents.tryEmit("HTTP <- /api/stage/render (rev ${res.optInt("revision")})")
+                        writeHttpResponse(output, 200, "application/json", res.toString().toByteArray())
+                    }
+                }
+            }
+            request.method == "POST" && path == "/api/stage/reload" -> {
+                if (!isHttpAuthorized(request)) {
+                    writeHttpResponse(
+                        output,
+                        401,
+                        "application/json",
+                        JSONObject().put("ok", false).put("error", "Unauthorized").toString().toByteArray()
+                    )
+                } else {
+                    val obj = runCatching { JSONObject(String(bodyBytes, StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
+                    val framework = obj.optString("framework", "react_native")
+                    val devServerUrl = obj.optString("dev_server_url").takeIf { it.isNotBlank() }
+                    val res = dispatcher.handleHotReload(framework, devServerUrl)
+                    _protocolEvents.tryEmit("HTTP <- /api/stage/reload ($framework)")
+                    writeHttpResponse(output, 200, "application/json", res.toString().toByteArray())
+                }
             }
             else -> {
                 writeHttpResponse(
@@ -636,11 +682,38 @@ class EmbeddedBridgeServer(
                 action = payload.optString("action", "start"),
                 durationSec = payload.optInt("duration_sec", 10)
             )
+            ProtocolTypes.STREAM_SCREEN -> dispatcher.handleStreamScreen(
+                action = payload.optString("action", "start"),
+                fps = payload.optInt("fps", 15),
+                quality = payload.optInt("quality", 65),
+                maxWidth = payload.optInt("max_width", 540)
+            )
             ProtocolTypes.INJECT_TAP -> dispatcher.handleInjectTap(
                 x = payload.optDouble("x", 0.0).toFloat(),
-                y = payload.optDouble("y", 0.0).toFloat()
+                y = payload.optDouble("y", 0.0).toFloat(),
+                normalized = payload.optBoolean("normalized", false)
+            )
+            ProtocolTypes.INJECT_SWIPE -> dispatcher.handleInjectSwipe(
+                x1 = payload.optDouble("x1", 0.0).toFloat(),
+                y1 = payload.optDouble("y1", 0.0).toFloat(),
+                x2 = payload.optDouble("x2", 0.0).toFloat(),
+                y2 = payload.optDouble("y2", 0.0).toFloat(),
+                durationMs = payload.optLong("duration_ms", 280L),
+                normalized = payload.optBoolean("normalized", false)
+            )
+            ProtocolTypes.INJECT_LONG_PRESS -> dispatcher.handleInjectLongPress(
+                x = payload.optDouble("x", 0.0).toFloat(),
+                y = payload.optDouble("y", 0.0).toFloat(),
+                durationMs = payload.optLong("duration_ms", 600L),
+                normalized = payload.optBoolean("normalized", false)
             )
             ProtocolTypes.INJECT_TEXT -> dispatcher.handleInjectText(payload.optString("text", ""))
+            ProtocolTypes.PRESS_KEY -> dispatcher.handlePressKey(payload.optString("key", "BACK"))
+            ProtocolTypes.HOT_UI_PATCH -> dispatcher.handleHotUiPatch(payload, sourceIde)
+            ProtocolTypes.HOT_RELOAD_TRIGGER -> dispatcher.handleHotReload(
+                framework = payload.optString("framework", "react_native"),
+                devServerUrl = payload.optString("dev_server_url").takeIf { it.isNotBlank() }
+            )
             ProtocolTypes.REQUEST_LOGS -> dispatcher.handleRequestLogs(
                 channel = payload.optString("channel").takeIf { it.isNotBlank() },
                 level = payload.optString("level").takeIf { it.isNotBlank() },
@@ -661,6 +734,21 @@ class EmbeddedBridgeServer(
                 JSONObject().put("ok", true)
             }
             else -> JSONObject().put("ok", false).put("error", "Unknown command: $type")
+        }
+    }
+
+    fun broadcastBinary(frameBytes: ByteArray) {
+        val scope = serverScope ?: return
+        wsClients.values.forEach { client ->
+            if (client.isAuthenticated && client.binaryInFlight.compareAndSet(false, true)) {
+                scope.launch {
+                    try {
+                        runCatching { client.sendFrame(0x2, frameBytes) }
+                    } finally {
+                        client.binaryInFlight.set(false)
+                    }
+                }
+            }
         }
     }
 
@@ -823,6 +911,7 @@ class EmbeddedBridgeServer(
         var lastPingSentMs: Long = 0L
     ) {
         private val writeLock = Any()
+        val binaryInFlight = AtomicBoolean(false)
 
         fun sendJson(type: String, requestId: String?, payload: JSONObject) {
             val msg = JSONObject().apply {

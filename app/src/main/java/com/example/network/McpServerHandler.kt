@@ -17,8 +17,27 @@ interface BridgeCommandDispatcher {
     suspend fun handleClearData(packageName: String): JSONObject
     suspend fun handleScreenshot(): JSONObject
     suspend fun handleRecordScreen(action: String, durationSec: Int): JSONObject
-    suspend fun handleInjectTap(x: Float, y: Float): JSONObject
+    suspend fun handleStreamScreen(action: String, fps: Int, quality: Int, maxWidth: Int): JSONObject
+    suspend fun handleInjectTap(x: Float, y: Float, normalized: Boolean = false): JSONObject
+    suspend fun handleInjectSwipe(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long,
+        normalized: Boolean = false
+    ): JSONObject
+    suspend fun handleInjectLongPress(
+        x: Float,
+        y: Float,
+        durationMs: Long,
+        normalized: Boolean = false
+    ): JSONObject
     suspend fun handleInjectText(text: String): JSONObject
+    suspend fun handlePressKey(key: String): JSONObject
+    suspend fun handleHotUiPatch(payload: JSONObject, sourceIde: String): JSONObject
+    suspend fun handleHotReload(framework: String, devServerUrl: String?): JSONObject
+    suspend fun handleGetStageState(): JSONObject
     suspend fun handleRequestLogs(channel: String?, level: String?, tag: String?, limit: Int): JSONObject
     suspend fun handleGetDeviceInfo(): JSONObject
     suspend fun handleGetRecentCrashes(): JSONObject
@@ -27,7 +46,7 @@ interface BridgeCommandDispatcher {
 
 /**
  * Embedded Model Context Protocol (MCP) JSON-RPC 2.0 handler.
- * Exposes Android deployment, control, screenshot, and log tools + resources.
+ * Exposes Android deployment, real-time simulator mirroring, Live Stage UI, and log tools + resources.
  */
 class McpServerHandler(
     private val dispatcher: BridgeCommandDispatcher
@@ -52,7 +71,7 @@ class McpServerHandler(
                     })
                     put("serverInfo", JSONObject().apply {
                         put("name", "DroidBridge")
-                        put("version", "1.0.0")
+                        put("version", "1.1.0")
                     })
                 }
                 jsonRpcResult(id, result)
@@ -94,11 +113,32 @@ class McpServerHandler(
                     action = args.optString("action", "start"),
                     durationSec = args.optInt("duration_sec", 10)
                 )
+                "antigravity_stream_screen" -> dispatcher.handleStreamScreen(
+                    action = args.optString("action", "start"),
+                    fps = args.optInt("fps", 15),
+                    quality = args.optInt("quality", 65),
+                    maxWidth = args.optInt("max_width", 540)
+                )
                 "antigravity_inject_tap" -> dispatcher.handleInjectTap(
                     x = args.optDouble("x", 0.0).toFloat(),
-                    y = args.optDouble("y", 0.0).toFloat()
+                    y = args.optDouble("y", 0.0).toFloat(),
+                    normalized = args.optBoolean("normalized", false)
                 )
+                "antigravity_inject_swipe" -> dispatcher.handleInjectSwipe(
+                    x1 = args.optDouble("x1", 0.0).toFloat(),
+                    y1 = args.optDouble("y1", 0.0).toFloat(),
+                    x2 = args.optDouble("x2", 0.0).toFloat(),
+                    y2 = args.optDouble("y2", 0.0).toFloat(),
+                    durationMs = args.optLong("duration_ms", 280L),
+                    normalized = args.optBoolean("normalized", false)
+                )
+                "antigravity_press_key" -> dispatcher.handlePressKey(args.optString("key", "BACK"))
                 "antigravity_inject_text" -> dispatcher.handleInjectText(args.optString("text", ""))
+                "antigravity_render_stage_ui" -> dispatcher.handleHotUiPatch(args, "MCP Live Stage")
+                "antigravity_hot_reload" -> dispatcher.handleHotReload(
+                    framework = args.optString("framework", "react_native"),
+                    devServerUrl = args.optString("dev_server_url").takeIf { it.isNotBlank() }
+                )
                 "antigravity_request_logs" -> dispatcher.handleRequestLogs(
                     channel = args.optString("channel").takeIf { it.isNotBlank() },
                     level = args.optString("level").takeIf { it.isNotBlank() },
@@ -141,6 +181,7 @@ class McpServerHandler(
             "droidbridge://device/status" -> dispatcher.handleGetDeviceInfo()
             "droidbridge://metrics/perf" -> dispatcher.handleGetPerfMetrics()
             "droidbridge://crashes/recent" -> dispatcher.handleGetRecentCrashes()
+            "droidbridge://stage/tree" -> dispatcher.handleGetStageState()
             else -> return jsonRpcError(id, -32002, "Resource not found: $uri")
         }
 
@@ -201,19 +242,72 @@ class McpServerHandler(
                 required = listOf("action")
             ))
             put(toolDef(
+                name = "antigravity_stream_screen",
+                description = "Start or stop continuous MediaProjection DBSF binary JPEG screen streaming over WebSocket.",
+                props = JSONObject().apply {
+                    put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("start", "stop"))))
+                    put("fps", JSONObject().put("type", "integer").put("description", "Frames per second (2..30)"))
+                    put("quality", JSONObject().put("type", "integer").put("description", "JPEG quality (25..95)"))
+                    put("max_width", JSONObject().put("type", "integer").put("description", "Max stream width in px (240..1080)"))
+                },
+                required = listOf("action")
+            ))
+            put(toolDef(
                 name = "antigravity_inject_tap",
-                description = "Simulate a touch tap at screen coordinates (x, y) via AccessibilityService.",
+                description = "Simulate a touch tap at screen coordinates (x, y) via AccessibilityService. Set normalized=true for 0.0..1.0 ratios.",
                 props = JSONObject().apply {
                     put("x", JSONObject().put("type", "number"))
                     put("y", JSONObject().put("type", "number"))
+                    put("normalized", JSONObject().put("type", "boolean"))
                 },
                 required = listOf("x", "y")
+            ))
+            put(toolDef(
+                name = "antigravity_inject_swipe",
+                description = "Simulate a swipe gesture from (x1, y1) to (x2, y2) via AccessibilityService. Supports normalized 0.0..1.0 coords.",
+                props = JSONObject().apply {
+                    put("x1", JSONObject().put("type", "number"))
+                    put("y1", JSONObject().put("type", "number"))
+                    put("x2", JSONObject().put("type", "number"))
+                    put("y2", JSONObject().put("type", "number"))
+                    put("duration_ms", JSONObject().put("type", "integer"))
+                    put("normalized", JSONObject().put("type", "boolean"))
+                },
+                required = listOf("x1", "y1", "x2", "y2")
+            ))
+            put(toolDef(
+                name = "antigravity_press_key",
+                description = "Trigger an Android global key or IME action (BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, ENTER).",
+                props = JSONObject().put("key", JSONObject().put("type", "string")),
+                required = listOf("key")
             ))
             put(toolDef(
                 name = "antigravity_inject_text",
                 description = "Inject text into the currently focused input field via AccessibilityService.",
                 props = JSONObject().put("text", JSONObject().put("type", "string")),
                 required = listOf("text")
+            ))
+            put(toolDef(
+                name = "antigravity_render_stage_ui",
+                description = "Push a declarative Material 3 JSON UI tree to DroidBridge's Live Stage tab in <50ms without APK rebuilds.",
+                props = JSONObject().apply {
+                    put("title", JSONObject().put("type", "string"))
+                    put("tree", JSONObject().put("type", "object"))
+                    put("state", JSONObject().put("type", "object"))
+                    put("theme", JSONObject().put("type", "object"))
+                    put("framework", JSONObject().put("type", "string"))
+                    put("focus_stage", JSONObject().put("type", "boolean"))
+                },
+                required = listOf("tree")
+            ))
+            put(toolDef(
+                name = "antigravity_hot_reload",
+                description = "Trigger fast reload for React Native Metro (:8081/reload), Flutter dev server, or Live Stage.",
+                props = JSONObject().apply {
+                    put("framework", JSONObject().put("type", "string"))
+                    put("dev_server_url", JSONObject().put("type", "string"))
+                },
+                required = listOf("framework")
             ))
             put(toolDef(
                 name = "antigravity_request_logs",
@@ -241,6 +335,7 @@ class McpServerHandler(
             put(resourceDef("droidbridge://device/status", "Device Hardware & Link Status", "OS version, battery, Wi-Fi/USB, and service permissions"))
             put(resourceDef("droidbridge://metrics/perf", "Performance Snapshot", "Memory, frame drop rate, CPU load, and network I/O"))
             put(resourceDef("droidbridge://crashes/recent", "Crash & ANR Reports", "Recent native crashes, uncaught exceptions, and exit reasons"))
+            put(resourceDef("droidbridge://stage/tree", "Live Stage Declarative UI Tree", "Current Live Stage UI JSON tree, state bindings, and revision metrics"))
         }
     }
 

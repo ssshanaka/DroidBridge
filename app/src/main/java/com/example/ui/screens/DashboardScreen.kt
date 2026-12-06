@@ -31,9 +31,11 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -116,6 +118,8 @@ fun DashboardScreen(
     launchableApps: List<InstalledAppSummary>,
     lastScreenshotBase64: String?,
     isRecordingScreen: Boolean,
+    isStreamingScreen: Boolean,
+    streamFps: Int,
     frameworkPreset: TargetFrameworkPreset,
     targetPackage: String,
     samplePrompt: String,
@@ -128,6 +132,8 @@ fun DashboardScreen(
     onPickLocalApk: () -> Unit,
     onTakeScreenshot: () -> Unit,
     onToggleRecording: () -> Unit,
+    onToggleScreenStream: () -> Unit,
+    onOpenLiveStage: () -> Unit,
     onEmitAgentLog: () -> Unit,
     onLaunchApp: (String) -> Unit,
     onStopApp: (String) -> Unit,
@@ -492,6 +498,34 @@ fun DashboardScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(if (isRecordingScreen) "Stop Rec" else "Record")
+                    }
+                    OutlinedButton(
+                        onClick = onToggleScreenStream,
+                        colors = if (isStreamingScreen) {
+                            ButtonDefaults.outlinedButtonColors(containerColor = EmeraldContainer, contentColor = OnEmeraldContainer)
+                        } else ButtonDefaults.outlinedButtonColors(),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("toggle_screen_stream_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (isStreamingScreen) Icons.Default.Stop else Icons.Default.Cast,
+                            contentDescription = null,
+                            tint = if (isStreamingScreen) EmeraldLive else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isStreamingScreen) "Mirror ${streamFps}fps" else "Live Mirror")
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenLiveStage,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("open_live_stage_btn")
+                    ) {
+                        Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Live Stage")
                     }
                     OutlinedButton(
                         onClick = onEmitAgentLog,

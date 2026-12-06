@@ -64,8 +64,14 @@ All JSON frames follow:
 | `clear_data` | `package_name` | Clear self cache or open App Info storage controls |
 | `screenshot` | `format` (`jpeg` \| `png`) | Capture current display frame |
 | `record_screen` | `action` (`start` \| `stop`), `duration_sec` | Record screen via `MediaProjection` |
-| `inject_tap` | `x`, `y` | Dispatch touch gesture via `AccessibilityService` |
+| `stream_screen` | `action` (`start` \| `stop`), `fps`, `quality`, `max_width` | Start/stop continuous `DBSF` binary JPEG screen stream |
+| `inject_tap` | `x`, `y`, `normalized` (`true` for `0..1`) | Dispatch touch gesture via `AccessibilityService` |
+| `inject_swipe` | `x1`, `y1`, `x2`, `y2`, `duration_ms`, `normalized` | Dispatch swipe gesture via `AccessibilityService` |
+| `inject_long_press` | `x`, `y`, `duration_ms`, `normalized` | Dispatch long-press gesture |
 | `inject_text` | `text` | Inject text into focused input via `AccessibilityService` |
+| `press_key` | `key` (`BACK`, `HOME`, `RECENTS`, `NOTIFICATIONS`, `ENTER`) | Trigger system navigation / IME key |
+| `hot_ui_patch` | `title`, `tree`, `state`, `theme`, `framework`, `focus_stage` | Render declarative JSON UI instantly on **Live Stage** |
+| `hot_reload_trigger` | `framework`, `dev_server_url` | Trigger Metro (`:8081/reload`), Flutter, or Stage reload |
 | `request_logs` | `channel`, `level`, `tag`, `limit` | Query recent buffered telemetry |
 | `agent_log` | `level`, `tag`, `message`, `metadata` | Push custom IDE diagnostics into stream |
 
@@ -74,6 +80,8 @@ All JSON frames follow:
 |---|---|
 | `pair_response` | Pairing confirmation and issued `token` |
 | `install_status` | `installing`, `installed`, `rejected_by_user`, or `failed` |
+| `stream_status` | Live mirror stream start/stop, width, height, FPS |
+| `stage_interaction` | Widget clicks, text edits, switches, chips, sliders from **Live Stage** |
 | `logcat_chunk` | Real-time batched log entries across channels |
 | `crash_report` | Uncaught exceptions, native crashes, and ANR exit traces |
 | `screenshot_data` | Base64 JPEG screenshot payload |
@@ -81,28 +89,37 @@ All JSON frames follow:
 | `perf_metrics` | RAM, JVM heap, CPU%, frame jank%, and network RX/TX KB/s |
 | `connection_status` | Connection handshake and RTT latency updates |
 
-### Binary Chunked APK Transfer (`DBPK` Frame & HTTP Upload)
-- **WebSocket Binary Frame**:
+### Binary Protocols (`DBPK` APK Upload & `DBSF` Live Screen Stream)
+- **Live Screen Frame (`DBSF`, Device -> IDE WebSocket Binary Frame)**:
+  - Bytes `0..3`: Magic `DBSF` (`0x44 0x42 0x53 0x46`)
+  - Bytes `4..5`: Frame width (`uint16` big-endian)
+  - Bytes `6..7`: Frame height (`uint16` big-endian)
+  - Bytes `8..15`: Capture timestamp in ms (`int64` big-endian)
+  - Bytes `16..N`: Raw JPEG image payload ready to draw directly onto an IDE WebView `<canvas>`
+- **Chunked APK Upload (`DBPK`, IDE -> Device WebSocket Binary Frame)**:
   - Bytes `0..3`: Magic `DBPK` (`0x44 0x42 0x50 0x4B`)
   - Byte `4`: `0x01` (`METADATA` JSON), `0x02` (`CHUNK`), `0x03` (`FINISH`)
   - Bytes `5..6`: `transferId` UTF-8 length (`uint16`), followed by `transferId`
   - For `0x02` (`CHUNK`): `splitIndex` (`uint16`), `chunkIndex` (`uint32`), `totalChunks` (`uint32`), then raw APK bytes.
-- **HTTP Upload Fallback**: `POST /api/apk` with `Authorization: Bearer <token>` and optional `X-Transfer-Id`, `X-Split-Index`, `X-Total-Splits`, `X-Package-Name`, `X-Auto-Launch` headers.
-- **Local App Debug Log Ingestion**: Apps under test can `POST http://127.0.0.1:8766/api/logs/backend` with `{"level":"I","tag":"API","message":"..."}`.
+- **HTTP Endpoints**:
+  - `POST /api/apk` — HTTP/multipart APK upload (`Authorization: Bearer <token>`)
+  - `POST /api/stage/render` — Push declarative Material 3 JSON UI (`hot_ui_patch`) to **Live Stage**
+  - `POST /api/stage/reload` — Trigger RN Metro (`:8081/reload`) or Flutter reload signal
+  - `GET /api/stage/state` — Inspect current **Live Stage** tree, state map, and revision
+  - `POST /api/logs/backend` — Apps under test can forward backend/API logs directly
 
 ---
 
 ## 3. Embedded MCP Tool & Resource Definitions
 
 ### MCP Tools (`POST /mcp` -> `tools/call`)
+- `antigravity_stream_screen`: Start/stop continuous `DBSF` binary JPEG screen stream over WebSocket.
+- `antigravity_render_stage_ui`: Push declarative Material 3 JSON UI (`tree`, `state`, `theme`, `focus_stage`) to **Live Stage** in <50ms.
+- `antigravity_hot_reload`: Trigger React Native Metro / Flutter / Stage reload.
 - `antigravity_install_app`: Install single or split Base64 APK bundle (prompts user confirmation).
-- `antigravity_launch_app`: Launch an installed package by `package_name`.
-- `antigravity_stop_app`: Stop/open force-stop settings for `package_name`.
-- `antigravity_clear_data`: Clear cache or open storage settings for `package_name`.
-- `antigravity_screenshot`: Capture live JPEG screenshot (returns MCP `image` + `text` content).
-- `antigravity_record_screen`: Start/stop `MediaProjection` MP4 recording.
-- `antigravity_inject_tap`: Tap `(x, y)` via `AccessibilityService`.
-- `antigravity_inject_text`: Set text on focused input via `AccessibilityService`.
+- `antigravity_launch_app` / `antigravity_stop_app` / `antigravity_clear_data`
+- `antigravity_screenshot` / `antigravity_record_screen`
+- `antigravity_inject_tap` / `antigravity_inject_swipe` / `antigravity_inject_text` / `antigravity_press_key` (supports `normalized: true`)
 - `antigravity_request_logs`: Fetch filtered Logcat, Backend, Crash, Perf, or Agent logs.
 - `antigravity_get_device_info`: Return hardware, OS, battery, link, and permission readiness.
 
@@ -111,11 +128,15 @@ All JSON frames follow:
 - `droidbridge://device/status`
 - `droidbridge://metrics/perf`
 - `droidbridge://crashes/recent`
+- `droidbridge://stage/tree`
 
 ---
 
-## 4. Guided Setup & Demo Walkthrough
+## 4. Building an IDE Runtime Extension (Instant Simulator Recipe)
 
-1. **Guided Device Readiness**: On the **Dashboard**, review the 5 readiness checks (Notifications, Install Unknown Apps, Accessibility Service, Screen Capture MediaProjection, and optional `adb shell pm grant com.aistudio.droidbridge.xkmqpw android.permission.READ_LOGS` for cross-app Logcat).
-2. **Deploy & Confirm**: Push an APK from your IDE (or tap **Install APK** to pick one locally). DroidBridge displays the native **Install Confirmation Sheet** with app icon, version, size, split count, and permissions before invoking Android's `PackageInstaller`.
-3. **Observe & Inspect**: Switch to **Logs** to filter `Logcat`, `Backend`, `Crash/ANR`, `Perf`, and `Agent` channels, replay offline-buffered logs, or export `.jsonl`. Use **Settings -> Inspector** to execute any MCP tool directly on-device.
+1. **Connect Wired or Wireless**: Pair via `POST /api/pair` or WebSocket `pair_request` (for USB wired mode, run `adb reverse tcp:8765 tcp:8765 && adb reverse tcp:8766 tcp:8766`).
+2. **Render Live Phone Screen**: Send `{"type":"stream_screen","payload":{"action":"start","fps":15,"quality":65,"max_width":540}}` over WebSocket. Decode incoming binary frames starting with `DBSF` and paint bytes `16..N` (JPEG) onto your IDE `<canvas>`.
+3. **Send Mouse & Keyboard Input**: Translate pointer clicks/drags on the IDE canvas to normalized `0.0..1.0` coordinates and emit `inject_tap`, `inject_swipe`, `inject_text`, and `press_key`.
+4. **Zero-Rebuild UI Previews (`Live Stage`)**: On file save in your IDE, send a declarative JSON tree (`column`, `row`, `flow_row`, `card`, `box`, `text`, `icon`, `image_base64`, `progress`, `divider`, `spacer`, `button`, `outlined_button`, `text_field`, `switch`, `chip`, `slider`) with `{{stateKey}}` interpolation to `POST /api/stage/render` (with `"focus_stage": true`).
+5. **View Unified Logs**: Subscribe to WebSocket `logcat_chunk`, `crash_report`, `perf_metrics`, and `stage_interaction` events (or `GET /mcp/sse`) directly inside your IDE output panel.
+

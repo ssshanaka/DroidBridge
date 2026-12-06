@@ -202,6 +202,12 @@ class OutboundIdeClient(
         sock.send(envelope)
     }
 
+    fun sendBinary(bytes: ByteArray): Boolean {
+        val sock = activeSocket ?: return false
+        if (sock.queueSize() > 256_000L) return false
+        return sock.send(ByteString.of(*bytes))
+    }
+
     fun disconnect() {
         heartbeatJob?.cancel()
         heartbeatJob = null

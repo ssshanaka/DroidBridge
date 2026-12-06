@@ -23,10 +23,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
@@ -76,6 +78,7 @@ import com.example.ui.components.defaultTourSteps
 import com.example.ui.components.tourTarget
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DeviceInfoScreen
+import com.example.ui.screens.LiveStageScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.DroidBridgeTheme
@@ -85,6 +88,7 @@ import kotlinx.coroutines.launch
 
 object BridgeRoutes {
     const val ROUTE_DASHBOARD = "dashboard"
+    const val ROUTE_STAGE = "live_stage"
     const val ROUTE_LOGS = "logs"
     const val ROUTE_DEVICE = "device_info"
     const val ROUTE_SETTINGS = "settings"
@@ -116,6 +120,10 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
     val pendingApkInstall by viewModel.pendingApkInstall.collectAsStateWithLifecycle()
     val lastScreenshotBase64 by viewModel.lastScreenshotBase64.collectAsStateWithLifecycle()
     val isRecordingScreen by viewModel.isRecordingScreen.collectAsStateWithLifecycle()
+    val isStreamingScreen by viewModel.isStreamingScreen.collectAsStateWithLifecycle()
+    val streamFps by viewModel.streamFps.collectAsStateWithLifecycle()
+    val stageState by viewModel.stageState.collectAsStateWithLifecycle()
+    val stageFocusTrigger by viewModel.stageFocusTrigger.collectAsStateWithLifecycle()
     val readiness by viewModel.readiness.collectAsStateWithLifecycle()
     val deviceTelemetry by viewModel.deviceTelemetry.collectAsStateWithLifecycle()
     val launchableApps by viewModel.launchableApps.collectAsStateWithLifecycle()
@@ -237,6 +245,13 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                 "nav_dashboard_tab"
             ),
             NavDestinationItem(
+                BridgeRoutes.ROUTE_STAGE,
+                R.string.nav_stage,
+                Icons.Filled.Layers,
+                Icons.Outlined.Layers,
+                "nav_stage_tab"
+            ),
+            NavDestinationItem(
                 BridgeRoutes.ROUTE_LOGS,
                 R.string.nav_logs,
                 Icons.Filled.Terminal,
@@ -287,6 +302,17 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
             val listIdx = defaultTourSteps.getOrNull(tourStepIndex)?.dashboardListIndex
             if (listIdx != null) {
                 runCatching { dashboardListState.animateScrollToItem(listIdx) }
+            }
+        }
+    }
+
+    // Automatically jump to Live Stage when an IDE patch sets focus_stage=true
+    LaunchedEffect(stageFocusTrigger) {
+        if (stageFocusTrigger > 0 && currentRoute != BridgeRoutes.ROUTE_STAGE) {
+            navController.navigate(BridgeRoutes.ROUTE_STAGE) {
+                popUpTo(navController.graph.startDestinationId) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
             }
         }
     }
@@ -399,6 +425,8 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                     launchableApps = launchableApps,
                                     lastScreenshotBase64 = lastScreenshotBase64,
                                     isRecordingScreen = isRecordingScreen,
+                                    isStreamingScreen = isStreamingScreen,
+                                    streamFps = streamFps,
                                     frameworkPreset = settings.frameworkPreset,
                                     targetPackage = settings.monitoredTargetPackage,
                                     samplePrompt = samplePrompt,
@@ -416,6 +444,20 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                     },
                                     onTakeScreenshot = { viewModel.takeScreenshotNow() },
                                     onToggleRecording = { viewModel.toggleScreenRecording() },
+                                    onToggleScreenStream = {
+                                        if (readiness.screenCaptureGranted) {
+                                            viewModel.toggleScreenStream()
+                                        } else {
+                                            requestMediaProjection()
+                                        }
+                                    },
+                                    onOpenLiveStage = {
+                                        navController.navigate(BridgeRoutes.ROUTE_STAGE) {
+                                            popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
                                     onEmitAgentLog = { viewModel.emitTestAgentLog() },
                                     onLaunchApp = { viewModel.launchApp(it) },
                                     onStopApp = { viewModel.stopApp(it) },
@@ -432,6 +474,27 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                         viewModel.replayTour()
                                     },
                                     onSharePrompt = sharePrompt,
+                                    onCopyFeedback = showToast
+                                )
+                            }
+
+                            composable(BridgeRoutes.ROUTE_STAGE) {
+                                LiveStageScreen(
+                                    stageState = stageState,
+                                    frameworkPreset = settings.frameworkPreset,
+                                    localIp = deviceTelemetry.localIp,
+                                    httpMcpPort = boundHttpPort,
+                                    isStreamingScreen = isStreamingScreen,
+                                    streamFps = streamFps,
+                                    screenCaptureGranted = readiness.screenCaptureGranted,
+                                    onToggleScreenStream = { viewModel.toggleScreenStream() },
+                                    onRequestMediaProjection = requestMediaProjection,
+                                    onTriggerHotReload = { viewModel.triggerHotReload() },
+                                    onLoadSampleTemplate = { viewModel.loadStageTemplate(it) },
+                                    onClearStage = { viewModel.clearStage() },
+                                    onStageInteraction = { id, act, key, valObj ->
+                                        viewModel.onStageInteraction(id, act, key, valObj)
+                                    },
                                     onCopyFeedback = showToast
                                 )
                             }

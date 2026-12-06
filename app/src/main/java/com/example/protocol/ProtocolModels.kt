@@ -118,8 +118,14 @@ object ProtocolTypes {
     const val CLEAR_DATA = "clear_data"
     const val SCREENSHOT = "screenshot"
     const val RECORD_SCREEN = "record_screen"
+    const val STREAM_SCREEN = "stream_screen"
     const val INJECT_TAP = "inject_tap"
+    const val INJECT_SWIPE = "inject_swipe"
+    const val INJECT_LONG_PRESS = "inject_long_press"
     const val INJECT_TEXT = "inject_text"
+    const val PRESS_KEY = "press_key"
+    const val HOT_UI_PATCH = "hot_ui_patch"
+    const val HOT_RELOAD_TRIGGER = "hot_reload_trigger"
     const val REQUEST_LOGS = "request_logs"
     const val PAIR_REQUEST = "pair_request"
     const val AUTH = "auth"
@@ -132,6 +138,8 @@ object ProtocolTypes {
     const val CRASH_REPORT = "crash_report"
     const val SCREENSHOT_DATA = "screenshot_data"
     const val SCREEN_RECORD = "screen_record"
+    const val STREAM_STATUS = "stream_status"
+    const val STAGE_INTERACTION = "stage_interaction"
     const val PERF_METRICS = "perf_metrics"
     const val CONNECTION_STATUS = "connection_status"
     const val PAIR_RESPONSE = "pair_response"
@@ -139,9 +147,39 @@ object ProtocolTypes {
     const val COMMAND_ACK = "command_ack"
 }
 
+data class StageRenderState(
+    val revision: Int = 0,
+    val title: String = "Live Stage",
+    val treeJson: String = "",
+    val stateJson: String = "{}",
+    val themeJson: String = "{}",
+    val renderTimeMs: Long = 0L,
+    val sourceIde: String = "",
+    val framework: String = "compose_json",
+    val updatedAtMs: Long = 0L,
+    val lastEventSummary: String? = null
+)
+
 object BinaryFrameHeader {
     val MAGIC = byteArrayOf(0x44, 0x42, 0x50, 0x4B) // "DBPK"
     const val TYPE_METADATA: Byte = 0x01
     const val TYPE_CHUNK: Byte = 0x02
     const val TYPE_FINISH: Byte = 0x03
 }
+
+object DbsfFrameHeader {
+    val MAGIC = byteArrayOf(0x44, 0x42, 0x53, 0x46) // "DBSF"
+    const val HEADER_SIZE = 16
+
+    fun encodeFrame(width: Int, height: Int, timestampMs: Long, jpegBytes: ByteArray): ByteArray {
+        val out = ByteArray(HEADER_SIZE + jpegBytes.size)
+        val buf = java.nio.ByteBuffer.wrap(out)
+        buf.put(MAGIC)
+        buf.putShort((width and 0xFFFF).toShort())
+        buf.putShort((height and 0xFFFF).toShort())
+        buf.putLong(timestampMs)
+        buf.put(jpegBytes)
+        return out
+    }
+}
+

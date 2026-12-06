@@ -121,20 +121,20 @@ val defaultTourSteps = listOf(
     ),
     TourStep(
         targetId = TourTargetId.QUICK_ACTIONS,
-        title = "5. Install APKs & Control Apps",
-        description = "Test local APKs, capture screenshots, record screen video, or launch, stop, and clear data for any installed app.",
+        title = "5. Mirror, Live Stage & App Control",
+        description = "Start a Live Mirror stream (DBSF), open Live Stage for zero-rebuild instant UI previews, capture screenshots, or install & launch APKs.",
         dashboardListIndex = 4
     ),
     TourStep(
         targetId = TourTargetId.GUIDED_READINESS,
         title = "6. Guided Device Permissions",
-        description = "Enable Install Unknown Apps, Accessibility (for AI tap/text injection), Screen Capture, and optional ADB READ_LOGS for cross-app Logcat.",
+        description = "Enable Install Unknown Apps, Accessibility (for AI tap/swipe/key injection), Screen Capture, and optional ADB READ_LOGS for cross-app Logcat.",
         dashboardListIndex = 3
     ),
     TourStep(
         targetId = TourTargetId.NAV_TABS,
-        title = "7. Logs, Telemetry & MCP Inspector",
-        description = "Switch to Logs for framework-filtered terminal output, Device for live RAM/CPU/frame metrics, and Settings for the MCP Tool Inspector.",
+        title = "7. Stage, Logs, Device & Settings",
+        description = "Switch to Stage for instant IDE-pushed UI previews, Logs for framework-filtered output, Device for RAM/CPU/frame metrics, and Settings for the MCP Inspector.",
         dashboardListIndex = null
     )
 )
