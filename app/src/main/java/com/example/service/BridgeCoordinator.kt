@@ -1,0 +1,674 @@
+package com.example.service
+
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.provider.Settings
+import android.util.Base64
+import com.example.data.local.DeploymentRecordEntity
+import com.example.data.repository.BridgeRepository
+import com.example.installer.ApkInstallerManager
+import com.example.network.BridgeCommandDispatcher
+import com.example.network.EmbeddedBridgeServer
+import com.example.network.McpServerHandler
+import com.example.network.MdnsDiscoveryManager
+import com.example.network.OutboundConnectionState
+import com.example.network.OutboundIdeClient
+import com.example.protocol.ActiveSessionInfo
+import com.example.protocol.ConnectionMode
+import com.example.protocol.IdeFlavor
+import com.example.protocol.LogChannel
+import com.example.protocol.LogLevel
+import com.example.protocol.PendingApkInstall
+import com.example.protocol.PerfSnapshot
+import com.example.protocol.ProtocolTypes
+import com.example.protocol.UnifiedLogEvent
+import com.example.telemetry.TelemetryEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+data class InstalledAppSummary(
+    val packageName: String,
+    val appName: String,
+    val versionName: String
+)
+
+class BridgeCoordinator(
+    private val context: Context,
+    val repository: BridgeRepository
+) : BridgeCommandDispatcher {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val mdnsManager = MdnsDiscoveryManager(context)
+    val apkInstaller = ApkInstallerManager(context)
+    val mcpHandler = McpServerHandler(this)
+
+    val embeddedServer = EmbeddedBridgeServer(
+        context = context,
+        repository = repository,
+        mcpHandler = mcpHandler,
+        dispatcher = this,
+        onApkBundleReady = { transferId, files, pkgHint, autoLaunch, sourceIde ->
+            handleIncomingApkFiles(transferId, files, pkgHint, autoLaunch, sourceIde)
+        },
+        onExternalLogIngested = { event ->
+            telemetryEngine.recordExternalLog(event, hasAnyActiveConnection())
+        }
+    )
+
+    val outboundClient = OutboundIdeClient(
+        repository = repository,
+        embeddedServer = embeddedServer
+    )
+
+    val telemetryEngine = TelemetryEngine(
+        context = context,
+        repository = repository,
+        onEmitLogToBridge = { event -> emitLogEvent(event) },
+        onEmitPerfToBridge = { snapshot -> emitPerfEvent(snapshot) },
+        onEmitCrashToBridge = { event -> emitCrashEvent(event) }
+    )
+
+    private val _pendingApkInstall = MutableStateFlow<PendingApkInstall?>(null)
+    val pendingApkInstall: StateFlow<PendingApkInstall?> = _pendingApkInstall.asStateFlow()
+
+    private val _lastScreenshotBase64 = MutableStateFlow<String?>(null)
+    val lastScreenshotBase64: StateFlow<String?> = _lastScreenshotBase64.asStateFlow()
+
+    private val _statusBannerMessage = MutableStateFlow<String?>(null)
+    val statusBannerMessage: StateFlow<String?> = _statusBannerMessage.asStateFlow()
+
+    val allActiveSessions: StateFlow<List<ActiveSessionInfo>> = combine(
+        embeddedServer.inboundSessions,
+        outboundClient.activeSession
+    ) { inbound, outbound ->
+        val list = inbound.toMutableList()
+        if (outbound != null) list.add(0, outbound)
+        list
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    private var heartbeatJob: Job? = null
+    private var recordingTimerJob: Job? = null
+    private var started = false
+
+    fun initializeOnAppLaunch() {
+        scope.launch {
+            val settings = repository.settings.first()
+            if (settings.autoStartBridge && !started) {
+                BridgeForegroundService.start(context)
+            }
+        }
+    }
+
+    fun startBridgeInternal() {
+        if (started) return
+        started = true
+        scope.launch {
+            val settings = repository.settings.first()
+            embeddedServer.start(settings.wsPort, settings.httpMcpPort, settings.tlsEnabled)
+            mdnsManager.registerLocalServices(settings.wsPort, settings.httpMcpPort)
+            telemetryEngine.start { hasAnyActiveConnection() }
+            startServerHeartbeat()
+        }
+    }
+
+    fun restartBridgeWithNewSettings() {
+        scope.launch {
+            val settings = repository.settings.first()
+            embeddedServer.start(settings.wsPort, settings.httpMcpPort, settings.tlsEnabled)
+            mdnsManager.registerLocalServices(settings.wsPort, settings.httpMcpPort)
+            _statusBannerMessage.value = "Bridge restarted on WS:${settings.wsPort} / MCP:${settings.httpMcpPort}"
+        }
+    }
+
+    fun stopBridge() {
+        started = false
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        mdnsManager.stopDiscovery()
+        mdnsManager.unregisterLocalServices()
+        outboundClient.disconnect()
+        embeddedServer.stop()
+        telemetryEngine.stop()
+    }
+
+    private fun startServerHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (isActive && started) {
+                delay(5000L)
+                embeddedServer.pingAllClients()
+            }
+        }
+    }
+
+    fun hasAnyActiveConnection(): Boolean {
+        return embeddedServer.inboundSessions.value.any { it.isAuthenticated } ||
+            outboundClient.connectionState.value == OutboundConnectionState.CONNECTED
+    }
+
+    fun startIdeDiscovery() = mdnsManager.startDiscovery(scope)
+    fun stopIdeDiscovery() = mdnsManager.stopDiscovery()
+
+    fun connectOutbound(
+        endpointUrl: String,
+        ideName: String,
+        ideFlavor: IdeFlavor,
+        mode: ConnectionMode,
+        pairingCredential: String?
+    ) {
+        scope.launch {
+            if (mode == ConnectionMode.OUTBOUND) {
+                repository.setLastManualEndpoint(endpointUrl)
+            }
+            outboundClient.connect(endpointUrl, ideName, ideFlavor, mode, pairingCredential)
+        }
+    }
+
+    fun disconnectOutbound() = outboundClient.disconnect()
+
+    fun importLocalApk(uri: Uri) {
+        scope.launch {
+            val files = apkInstaller.importApkFromUri(uri)
+            if (files == null) {
+                _statusBannerMessage.value = "Could not read selected APK file."
+                return@launch
+            }
+            val transferId = UUID.randomUUID().toString()
+            val autoLaunch = repository.settings.first().autoLaunchAfterInstall
+            handleIncomingApkFiles(transferId, files, null, autoLaunch, "Local File Picker")
+        }
+    }
+
+    private fun handleIncomingApkFiles(
+        transferId: String,
+        files: List<File>,
+        packageNameHint: String?,
+        autoLaunch: Boolean,
+        sourceIde: String
+    ) {
+        val pending = apkInstaller.inspectApkBundle(
+            transferId = transferId,
+            apkFiles = files,
+            packageNameHint = packageNameHint,
+            autoLaunch = autoLaunch,
+            sourceIde = sourceIde
+        )
+        if (pending != null) {
+            _pendingApkInstall.value = pending
+            telemetryEngine.recordExternalLog(
+                UnifiedLogEvent(
+                    channel = LogChannel.AGENT,
+                    level = LogLevel.INFO,
+                    tag = "ApkDeploy",
+                    processName = sourceIde,
+                    message = "Received ${pending.appName} (${pending.packageName}) • ${pending.apkPaths.size} APK part(s), awaiting user confirmation."
+                ),
+                hasAnyActiveConnection()
+            )
+        } else {
+            broadcastBoth(
+                ProtocolTypes.INSTALL_STATUS,
+                JSONObject().apply {
+                    put("transfer_id", transferId)
+                    put("status", "failed")
+                    put("error", "Invalid or corrupted APK archive")
+                }
+            )
+        }
+    }
+
+    fun confirmPendingInstall(autoLaunch: Boolean) {
+        val pending = _pendingApkInstall.value ?: return
+        _pendingApkInstall.value = null
+        scope.launch {
+            val deploymentId = repository.recordDeployment(
+                DeploymentRecordEntity(
+                    packageName = pending.packageName,
+                    appName = pending.appName,
+                    versionName = pending.versionName,
+                    sizeBytes = pending.totalSizeBytes,
+                    splitCount = pending.apkPaths.size,
+                    isUpdate = pending.isUpdate,
+                    status = "INSTALLING",
+                    statusMessage = "Waiting for Android package installer"
+                )
+            )
+            broadcastBoth(
+                ProtocolTypes.INSTALL_STATUS,
+                JSONObject().apply {
+                    put("transfer_id", pending.transferId)
+                    put("package_name", pending.packageName)
+                    put("status", "installing")
+                }
+            )
+            val result = apkInstaller.commitInstallSession(pending, deploymentId, autoLaunch)
+            if (result.isFailure) {
+                val msg = result.exceptionOrNull()?.message ?: "Install session failed"
+                repository.updateDeploymentStatus(deploymentId, "FAILED", msg)
+                broadcastBoth(
+                    ProtocolTypes.INSTALL_STATUS,
+                    JSONObject().apply {
+                        put("transfer_id", pending.transferId)
+                        put("package_name", pending.packageName)
+                        put("status", "failed")
+                        put("error", msg)
+                    }
+                )
+                _statusBannerMessage.value = msg
+            }
+        }
+    }
+
+    fun dismissPendingInstall() {
+        val pending = _pendingApkInstall.value ?: return
+        _pendingApkInstall.value = null
+        scope.launch {
+            repository.recordDeployment(
+                DeploymentRecordEntity(
+                    packageName = pending.packageName,
+                    appName = pending.appName,
+                    versionName = pending.versionName,
+                    sizeBytes = pending.totalSizeBytes,
+                    splitCount = pending.apkPaths.size,
+                    isUpdate = pending.isUpdate,
+                    status = "REJECTED",
+                    statusMessage = "Declined by user"
+                )
+            )
+            broadcastBoth(
+                ProtocolTypes.INSTALL_STATUS,
+                JSONObject().apply {
+                    put("transfer_id", pending.transferId)
+                    put("package_name", pending.packageName)
+                    put("status", "rejected_by_user")
+                }
+            )
+        }
+    }
+
+    suspend fun onInstallCompleted(
+        deploymentId: Long,
+        packageName: String,
+        success: Boolean,
+        message: String,
+        autoLaunch: Boolean
+    ) {
+        if (deploymentId > 0) {
+            repository.updateDeploymentStatus(
+                deploymentId,
+                if (success) "INSTALLED" else "FAILED",
+                message
+            )
+        }
+        if (success && packageName.isNotBlank() && packageName != "unknown") {
+            repository.setMonitoredTargetPackage(packageName)
+        }
+        broadcastBoth(
+            ProtocolTypes.INSTALL_STATUS,
+            JSONObject().apply {
+                put("package_name", packageName)
+                put("status", if (success) "installed" else "failed")
+                put("message", message)
+            }
+        )
+        _statusBannerMessage.value = if (success) "$packageName installed" else "$packageName: $message"
+        if (success && autoLaunch) {
+            handleLaunchApp(packageName)
+        }
+    }
+
+    fun clearBannerMessage() {
+        _statusBannerMessage.value = null
+    }
+
+    fun replayBufferedLogsNow(): Int {
+        val count = telemetryEngine.replayBufferedLogs()
+        _statusBannerMessage.value = if (count > 0) "Replayed $count buffered logs" else "No buffered logs pending"
+        return count
+    }
+
+    fun queryLaunchableApps(): List<InstalledAppSummary> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val activities = pm.queryIntentActivities(intent, 0)
+        return activities.mapNotNull { resolveInfo ->
+            val pkg = resolveInfo.activityInfo?.packageName ?: return@mapNotNull null
+            if (pkg == context.packageName) return@mapNotNull null
+            val label = resolveInfo.loadLabel(pm)?.toString() ?: pkg
+            val ver = runCatching { pm.getPackageInfo(pkg, 0).versionName ?: "1.0" }.getOrDefault("1.0")
+            InstalledAppSummary(pkg, label, ver)
+        }.distinctBy { it.packageName }.sortedBy { it.appName.lowercase() }
+    }
+
+    // --- BridgeCommandDispatcher Implementation ---
+
+    override suspend fun handleInstallApkBase64(
+        base64Data: String?,
+        splitsBase64: List<String>?,
+        packageName: String?,
+        autoLaunch: Boolean,
+        sourceIde: String
+    ): JSONObject {
+        val allB64 = mutableListOf<String>()
+        if (!base64Data.isNullOrBlank()) allB64.add(base64Data)
+        if (!splitsBase64.isNullOrEmpty()) allB64.addAll(splitsBase64)
+
+        if (allB64.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Missing apk_data or splits payload")
+        }
+
+        val transferId = UUID.randomUUID().toString()
+        val dir = File(context.cacheDir, "apks/$transferId").apply { mkdirs() }
+        val files = allB64.mapIndexedNotNull { idx, b64 ->
+            runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                File(dir, "split_$idx.apk").also { FileOutputStream(it).use { out -> out.write(bytes) } }
+            }.getOrNull()
+        }
+        if (files.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Failed to decode Base64 APK bytes")
+        }
+
+        handleIncomingApkFiles(transferId, files, packageName, autoLaunch, sourceIde)
+        return JSONObject().apply {
+            put("ok", true)
+            put("transfer_id", transferId)
+            put("status", "awaiting_user_confirmation")
+            put("splits", files.size)
+        }
+    }
+
+    override suspend fun handleLaunchApp(packageName: String): JSONObject {
+        if (packageName.isBlank()) return JSONObject().put("ok", false).put("error", "package_name required")
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
+            ?: return JSONObject().put("ok", false).put("error", "No launchable activity for $packageName")
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(launchIntent)
+        return JSONObject().put("ok", true).put("package_name", packageName).put("action", "launched")
+    }
+
+    override suspend fun handleStopApp(packageName: String): JSONObject {
+        if (packageName.isBlank()) return JSONObject().put("ok", false).put("error", "package_name required")
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        runCatching { am.killBackgroundProcesses(packageName) }
+        val settingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(settingsIntent) }
+        return JSONObject().apply {
+            put("ok", true)
+            put("package_name", packageName)
+            put("action", "killed_background_and_opened_app_info")
+            put("note", "Android restricts non-root force-stop; App Info opened for immediate stop confirmation.")
+        }
+    }
+
+    override suspend fun handleClearData(packageName: String): JSONObject {
+        if (packageName.isBlank()) return JSONObject().put("ok", false).put("error", "package_name required")
+        if (packageName == context.packageName) {
+            context.cacheDir.deleteRecursively()
+            return JSONObject().put("ok", true).put("package_name", packageName).put("action", "cleared_cache")
+        }
+        val settingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(settingsIntent) }
+        return JSONObject().apply {
+            put("ok", true)
+            put("package_name", packageName)
+            put("action", "opened_storage_settings")
+            put("note", "Android isolates third-party app storage; App Info opened for storage clear.")
+        }
+    }
+
+    override suspend fun handleScreenshot(): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+        val b64 = acc?.takeAccessibilityScreenshotBase64()
+            ?: ScreenCaptureService.instance?.captureSingleScreenshotBase64()
+
+        return if (b64 != null) {
+            _lastScreenshotBase64.value = b64
+            val obj = JSONObject().apply {
+                put("ok", true)
+                put("format", "jpeg")
+                put("image_base64", b64)
+            }
+            broadcastBoth(ProtocolTypes.SCREENSHOT_DATA, obj)
+            obj
+        } else {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", "Enable AccessibilityService or Screen Capture in Guided Setup to capture screenshots.")
+            }
+        }
+    }
+
+    override suspend fun handleRecordScreen(action: String, durationSec: Int): JSONObject {
+        val captureService = ScreenCaptureService.instance
+            ?: return JSONObject().put("ok", false).put("error", "Grant Screen Capture permission in Guided Setup first.")
+
+        return if (action.equals("stop", ignoreCase = true)) {
+            recordingTimerJob?.cancel()
+            val file = captureService.stopRecording()
+            val result = JSONObject().apply {
+                put("ok", file != null)
+                put("status", "stopped")
+                put("file_path", file?.absolutePath ?: "")
+                put("size_bytes", file?.length() ?: 0L)
+            }
+            broadcastBoth(ProtocolTypes.SCREEN_RECORD, result)
+            result
+        } else {
+            val res = captureService.startRecording()
+            if (res.isSuccess) {
+                val clampedSec = durationSec.coerceIn(3, 120)
+                recordingTimerJob?.cancel()
+                recordingTimerJob = scope.launch {
+                    delay(clampedSec * 1000L)
+                    if (MediaProjectionHolder.isRecording.value) {
+                        handleRecordScreen("stop", 0)
+                    }
+                }
+                val startedObj = JSONObject().apply {
+                    put("ok", true)
+                    put("status", "recording")
+                    put("duration_sec", clampedSec)
+                    put("file_path", res.getOrNull()?.absolutePath ?: "")
+                }
+                broadcastBoth(ProtocolTypes.SCREEN_RECORD, startedObj)
+                startedObj
+            } else {
+                JSONObject().put("ok", false).put("error", res.exceptionOrNull()?.message ?: "Could not start recording")
+            }
+        }
+    }
+
+    override suspend fun handleInjectTap(x: Float, y: Float): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        val ok = acc.injectTap(x, y)
+        return JSONObject().put("ok", ok).put("x", x).put("y", y)
+    }
+
+    override suspend fun handleInjectText(text: String): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        val ok = acc.injectText(text)
+        return JSONObject().put("ok", ok).put("length", text.length)
+    }
+
+    override suspend fun handleRequestLogs(
+        channel: String?,
+        level: String?,
+        tag: String?,
+        limit: Int
+    ): JSONObject {
+        val minPriority = level?.let { LogLevel.fromCode(it).priority } ?: 0
+        val filtered = telemetryEngine.logs.value.filter { evt ->
+            (channel == null || evt.channel.wireName.equals(channel, ignoreCase = true)) &&
+                evt.level.priority >= minPriority &&
+                (tag == null || evt.tag.contains(tag, ignoreCase = true))
+        }.take(limit.coerceIn(1, 500))
+
+        val arr = JSONArray()
+        filtered.forEach { evt ->
+            arr.put(JSONObject().apply {
+                put("timestamp", evt.timestampMs)
+                put("channel", evt.channel.wireName)
+                put("level", evt.level.code)
+                put("tag", evt.tag)
+                put("process", evt.processName)
+                put("message", evt.message)
+            })
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("count", filtered.size)
+            put("logs", arr)
+        }
+    }
+
+    override suspend fun handleGetDeviceInfo(): JSONObject {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val tempC = (batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val transport = when {
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet/USB"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Cellular"
+            else -> "Offline"
+        }
+
+        val dm = context.resources.displayMetrics
+        return JSONObject().apply {
+            put("ok", true)
+            put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+            put("android_version", Build.VERSION.RELEASE)
+            put("api_level", Build.VERSION.SDK_INT)
+            put("abis", JSONArray(Build.SUPPORTED_ABIS.toList()))
+            put("resolution", "${dm.widthPixels}x${dm.heightPixels}")
+            put("density_dpi", dm.densityDpi)
+            put("ip_address", mdnsManager.getLocalIpAddress())
+            put("network_transport", transport)
+            put("battery_percent", batteryPct)
+            put("is_charging", isCharging)
+            put("battery_temp_c", tempC)
+            put("accessibility_enabled", DroidBridgeAccessibilityService.instance.value != null)
+            put("screen_capture_granted", MediaProjectionHolder.isGranted.value)
+            put("system_logcat_granted", telemetryEngine.hasSystemLogcatPermission.value)
+            put("can_install_packages", apkInstaller.canRequestPackageInstalls())
+        }
+    }
+
+    override suspend fun handleGetRecentCrashes(): JSONObject {
+        return handleRequestLogs(LogChannel.CRASH.wireName, null, null, 50)
+    }
+
+    override suspend fun handleGetPerfMetrics(): JSONObject {
+        val snap = telemetryEngine.perfSnapshot.value
+        return JSONObject().apply {
+            put("ok", true)
+            put("used_memory_mb", snap.usedMemoryMb)
+            put("total_memory_mb", snap.totalMemoryMb)
+            put("jvm_heap_mb", snap.jvmHeapMb)
+            put("cpu_load_percent", snap.cpuLoadPercent)
+            put("dropped_frame_percent", snap.droppedFramePercent)
+            put("avg_frame_time_ms", snap.avgFrameTimeMs)
+            put("network_rx_kbps", snap.networkRxKbPerSec)
+            put("network_tx_kbps", snap.networkTxKbPerSec)
+        }
+    }
+
+    suspend fun runInspectorTool(toolName: String, argumentsJson: String): String {
+        val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+        val req = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", 1)
+            put("method", "tools/call")
+            put("params", JSONObject().apply {
+                put("name", toolName)
+                put("arguments", args)
+            })
+        }
+        return mcpHandler.handleJsonRpc(req.toString())
+    }
+
+    private fun emitLogEvent(event: UnifiedLogEvent) {
+        val payload = JSONObject().apply {
+            put("lines", JSONArray().put(JSONObject().apply {
+                put("timestamp", event.timestampMs)
+                put("channel", event.channel.wireName)
+                put("level", event.level.code)
+                put("tag", event.tag)
+                put("process", event.processName)
+                put("message", event.message)
+            }))
+        }
+        broadcastBoth(ProtocolTypes.LOGCAT_CHUNK, payload)
+    }
+
+    private fun emitCrashEvent(event: UnifiedLogEvent) {
+        val payload = JSONObject().apply {
+            put("timestamp", event.timestampMs)
+            put("tag", event.tag)
+            put("process", event.processName)
+            put("trace", event.message)
+        }
+        broadcastBoth(ProtocolTypes.CRASH_REPORT, payload)
+    }
+
+    private fun emitPerfEvent(snapshot: PerfSnapshot) {
+        val payload = JSONObject().apply {
+            put("used_memory_mb", snapshot.usedMemoryMb)
+            put("total_memory_mb", snapshot.totalMemoryMb)
+            put("jvm_heap_mb", snapshot.jvmHeapMb)
+            put("cpu_load_percent", snapshot.cpuLoadPercent)
+            put("dropped_frame_percent", snapshot.droppedFramePercent)
+            put("avg_frame_time_ms", snapshot.avgFrameTimeMs)
+            put("network_rx_kbps", snapshot.networkRxKbPerSec)
+            put("network_tx_kbps", snapshot.networkTxKbPerSec)
+        }
+        broadcastBoth(ProtocolTypes.PERF_METRICS, payload)
+    }
+
+    private fun broadcastBoth(type: String, payload: JSONObject) {
+        embeddedServer.broadcastMessage(type, payload)
+        if (outboundClient.connectionState.value == OutboundConnectionState.CONNECTED) {
+            outboundClient.sendEnvelope(type, null, payload)
+        }
+    }
+}

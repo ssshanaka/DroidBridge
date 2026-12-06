@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">DroidBridge</string>
+    <string name="accessibility_service_label">DroidBridge Input &amp; Capture</string>
+    <string name="accessibility_service_description">Enables AI IDE agents connected to DroidBridge to inject taps, text input, and capture live screenshots during device testing.</string>
+
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_logs">Logs</string>
+    <string name="nav_device">Device</string>
+    <string name="nav_settings">Settings</string>
+
+    <string name="bridge_service_channel_name">DroidBridge Active Bridge</string>
+    <string name="bridge_service_channel_desc">Persistent status for WebSocket, MCP server, and live log streaming.</string>
+    <string name="screen_capture_channel_name">DroidBridge Screen Capture</string>
+    <string name="screen_capture_channel_desc">Active when capturing screenshots or screen recordings for an IDE session.</string>
+
+    <string name="error_invalid_endpoint">Enter a valid ws://, wss://, http://, or https:// endpoint URL.</string>
+    <string name="error_pairing_code_required">Pairing code must be 6 digits.</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_install">Install App</string>
+</resources>
