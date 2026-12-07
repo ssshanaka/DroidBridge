@@ -1,0 +1,467 @@
+{
+  "name": "droidbridge-vscode",
+  "displayName": "DroidBridge — Live Android Simulator & Agent Bridge",
+  "description": "Plug-and-play USB and Wi-Fi live Android phone mirroring, touch/keyboard control, APK deployment, Logcat/crash telemetry, and AI agent MCP tools inside VS Code.",
+  "version": "1.0.0",
+  "publisher": "droidbridge",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.93.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Testing",
+    "Other"
+  ],
+  "keywords": [
+    "android",
+    "adb",
+    "mirror",
+    "mcp",
+    "ai-agent",
+    "debugging",
+    "logcat",
+    "mobile"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "droidbridge",
+          "title": "DroidBridge",
+          "icon": "resources/droidbridge.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "droidbridge-panel",
+          "title": "DroidBridge Telemetry",
+          "icon": "resources/droidbridge.svg"
+        }
+      ]
+    },
+    "views": {
+      "droidbridge": [
+        {
+          "type": "webview",
+          "id": "droidbridge.sidebarView",
+          "name": "Device Cockpit"
+        }
+      ],
+      "droidbridge-panel": [
+        {
+          "type": "webview",
+          "id": "droidbridge.telemetryView",
+          "name": "Telemetry & Logs"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "droidbridge.connectUsb",
+        "title": "DroidBridge: Connect USB Device (Plug & Play)",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "droidbridge.connectWifi",
+        "title": "DroidBridge: Scan or Pair Wi-Fi Device",
+        "icon": "$(radio-tower)"
+      },
+      {
+        "command": "droidbridge.disconnect",
+        "title": "DroidBridge: Disconnect Active Device",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "droidbridge.openMirror",
+        "title": "DroidBridge: Open Live Phone Mirror",
+        "icon": "$(device-mobile)"
+      },
+      {
+        "command": "droidbridge.openTelemetry",
+        "title": "DroidBridge: Open Telemetry & Logcat Panel",
+        "icon": "$(output)"
+      },
+      {
+        "command": "droidbridge.deployApk",
+        "title": "DroidBridge: Deploy APK to Device",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "droidbridge.installCompanionApk",
+        "title": "DroidBridge: Install DroidBridge Companion APK via ADB",
+        "icon": "$(desktop-download)"
+      },
+      {
+        "command": "droidbridge.takeScreenshot",
+        "title": "DroidBridge: Capture Device Screenshot",
+        "icon": "$(device-camera)"
+      },
+      {
+        "command": "droidbridge.toggleRecording",
+        "title": "DroidBridge: Start/Stop Screen Recording (MP4)",
+        "icon": "$(record)"
+      },
+      {
+        "command": "droidbridge.hotReload",
+        "title": "DroidBridge: Trigger Hot Reload",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "droidbridge.copyMcpConfig",
+        "title": "DroidBridge: Copy AI Agent MCP Configuration",
+        "icon": "$(copy)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "droidbridge.openMirror",
+          "when": "view == droidbridge.sidebarView",
+          "group": "navigation"
+        },
+        {
+          "command": "droidbridge.connectUsb",
+          "when": "view == droidbridge.sidebarView",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "DroidBridge",
+      "properties": {
+        "droidbridge.autoConnectUsb": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically configure adb reverse and connect when a USB debugging Android device is plugged in."
+        },
+        "droidbridge.autoLaunchCompanion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically launch the DroidBridge Android app via adb if not already running when USB connects."
+        },
+        "droidbridge.adbPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to the adb executable. Leave blank to auto-detect from PATH or ANDROID_HOME."
+        },
+        "droidbridge.wsPort": {
+          "type": "number",
+          "default": 8765,
+          "description": "DroidBridge WebSocket port on the device."
+        },
+        "droidbridge.httpPort": {
+          "type": "number",
+          "default": 8766,
+          "description": "DroidBridge HTTP/MCP port on the device."
+        },
+        "droidbridge.mcpProxyPort": {
+          "type": "number",
+          "default": 8776,
+          "description": "Local MCP proxy port exposed on 127.0.0.1 for external IDE AI agents."
+        },
+        "droidbridge.streamFps": {
+          "type": "number",
+          "default": 18,
+          "minimum": 2,
+          "maximum": 30,
+          "description": "Target frames per second for live screen mirroring."
+        },
+        "droidbridge.streamQuality": {
+          "type": "number",
+          "default": 70,
+          "minimum": 25,
+          "maximum": 95,
+          "description": "JPEG quality for live DBSF screen frames."
+        },
+        "droidbridge.streamMaxWidth": {
+          "type": "number",
+          "default": 540,
+          "minimum": 240,
+          "maximum": 1080,
+          "description": "Maximum stream width in pixels for live screen frames."
+        },
+        "droidbridge.autoPushStageOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically push *.stage.json files to DroidBridge Live Stage on save."
+        }
+      }
+    },
+    "languageModelTools": [
+      {
+        "name": "droidbridge_device_status",
+        "displayName": "DroidBridge Device Status",
+        "modelDescription": "Inspect connected Android device hardware info, OS version, battery, network, active permissions (Accessibility, Screen Capture, READ_LOGS), and link status.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "droidbridge_inspect_ui",
+        "displayName": "DroidBridge Inspect UI Tree",
+        "modelDescription": "Inspect the live Android Accessibility UI tree for the current foreground app, returning visible text, view IDs, clickable/editable flags, and normalized 0..1 tap coordinates.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "max_nodes": {
+              "type": "number",
+              "description": "Maximum number of UI nodes to return (default 140)."
+            }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_tap",
+        "displayName": "DroidBridge Tap Screen",
+        "modelDescription": "Tap the connected Android phone screen at coordinates (x, y). Prefer normalized=true with 0.0 to 1.0 coordinates from droidbridge_inspect_ui.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "x": { "type": "number", "description": "Horizontal coordinate (0..1 if normalized=true)" },
+            "y": { "type": "number", "description": "Vertical coordinate (0..1 if normalized=true)" },
+            "normalized": { "type": "boolean", "description": "Set true for 0.0..1.0 screen ratios (default true)" }
+          },
+          "required": ["x", "y"]
+        }
+      },
+      {
+        "name": "droidbridge_swipe",
+        "displayName": "DroidBridge Swipe Screen",
+        "modelDescription": "Perform a swipe or scroll gesture from (x1, y1) to (x2, y2) on the Android device.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "x1": { "type": "number" },
+            "y1": { "type": "number" },
+            "x2": { "type": "number" },
+            "y2": { "type": "number" },
+            "duration_ms": { "type": "number", "description": "Gesture duration in milliseconds (default 280)" },
+            "normalized": { "type": "boolean", "description": "Set true for 0.0..1.0 ratios (default true)" }
+          },
+          "required": ["x1", "y1", "x2", "y2"]
+        }
+      },
+      {
+        "name": "droidbridge_long_press",
+        "displayName": "DroidBridge Long Press",
+        "modelDescription": "Perform a long-press gesture at (x, y) on the connected Android screen.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "duration_ms": { "type": "number" },
+            "normalized": { "type": "boolean" }
+          },
+          "required": ["x", "y"]
+        }
+      },
+      {
+        "name": "droidbridge_type_text",
+        "displayName": "DroidBridge Type Text",
+        "modelDescription": "Inject text into the currently focused Android input field.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "text": { "type": "string", "description": "Text string to type into the focused field" }
+          },
+          "required": ["text"]
+        }
+      },
+      {
+        "name": "droidbridge_press_key",
+        "displayName": "DroidBridge Press System Key",
+        "modelDescription": "Trigger a global Android navigation or IME key (BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, ENTER).",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "enum": ["BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "ENTER"]
+            }
+          },
+          "required": ["key"]
+        }
+      },
+      {
+        "name": "droidbridge_screenshot",
+        "displayName": "DroidBridge Capture Screenshot",
+        "modelDescription": "Capture a live screenshot from the connected Android phone, save it to .droidbridge/captures/, and return it for visual inspection.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "label": { "type": "string", "description": "Optional filename label for the saved capture" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_record_screen",
+        "displayName": "DroidBridge Record Screen Video",
+        "modelDescription": "Start or stop an MP4 screen recording on the Android device. On stop, automatically downloads the MP4 file into .droidbridge/captures/ and returns the local path.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "enum": ["start", "stop"] },
+            "duration_sec": { "type": "number", "description": "Max auto-stop duration in seconds when starting (3..120)" }
+          },
+          "required": ["action"]
+        }
+      },
+      {
+        "name": "droidbridge_query_logs",
+        "displayName": "DroidBridge Query Logs",
+        "modelDescription": "Fetch filtered real-time logs from the connected Android phone across logcat, backend, crash, perf, or agent channels.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "channel": { "type": "string", "enum": ["logcat", "backend", "crash", "perf", "agent"] },
+            "level": { "type": "string", "enum": ["V", "D", "I", "W", "E"] },
+            "tag": { "type": "string" },
+            "limit": { "type": "number" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_get_crashes",
+        "displayName": "DroidBridge Get Crash Reports",
+        "modelDescription": "Retrieve recent uncaught exceptions, native crashes, and ANR traces from the Android device.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "droidbridge_get_perf",
+        "displayName": "DroidBridge Get Performance Metrics",
+        "modelDescription": "Retrieve live RAM, JVM heap, CPU load, dropped frame jank percentage, and network throughput metrics.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "droidbridge_agent_log",
+        "displayName": "DroidBridge Log Agent Step",
+        "modelDescription": "Write an annotated diagnostic step or assertion marker into DroidBridge's live telemetry stream.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "message": { "type": "string" },
+            "level": { "type": "string", "enum": ["I", "W", "E", "D"] },
+            "tag": { "type": "string" }
+          },
+          "required": ["message"]
+        }
+      },
+      {
+        "name": "droidbridge_launch_app",
+        "displayName": "DroidBridge Launch App",
+        "modelDescription": "Launch an installed Android application on the connected phone by package name.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "package_name": { "type": "string" }
+          },
+          "required": ["package_name"]
+        }
+      },
+      {
+        "name": "droidbridge_stop_app",
+        "displayName": "DroidBridge Stop App",
+        "modelDescription": "Stop background processes or open App Info force-stop for a package on the phone.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "package_name": { "type": "string" }
+          },
+          "required": ["package_name"]
+        }
+      },
+      {
+        "name": "droidbridge_install_apk",
+        "displayName": "DroidBridge Deploy APK",
+        "modelDescription": "Stream a local APK file from the workspace to the connected Android phone using DBPK chunked transfer.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "apk_path": { "type": "string", "description": "Workspace-relative or absolute path to the .apk file" },
+            "package_name": { "type": "string" },
+            "auto_launch": { "type": "boolean" }
+          },
+          "required": ["apk_path"]
+        }
+      },
+      {
+        "name": "droidbridge_render_stage_ui",
+        "displayName": "DroidBridge Render Live Stage UI",
+        "modelDescription": "Push a declarative Material 3 JSON UI tree to DroidBridge's Live Stage without rebuilding an APK.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "title": { "type": "string" },
+            "tree": { "type": "object" },
+            "state": { "type": "object" },
+            "theme": { "type": "object" },
+            "focus_stage": { "type": "boolean" }
+          },
+          "required": ["tree"]
+        }
+      },
+      {
+        "name": "droidbridge_hot_reload",
+        "displayName": "DroidBridge Hot Reload",
+        "modelDescription": "Trigger hot reload for React Native Metro, Flutter, or Live Stage.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "framework": { "type": "string", "enum": ["react_native", "flutter", "compose_json"] },
+            "dev_server_url": { "type": "string" }
+          },
+          "required": ["framework"]
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "check-types": "tsc --noEmit",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.93.0",
+    "@types/ws": "^8.5.13",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.2"
+  }
+}

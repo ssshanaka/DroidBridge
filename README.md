@@ -8,12 +8,20 @@
 
 DroidBridge runs in **Dual Mode**:
 
-### Option A: Connect IDE -> Phone (Embedded Device Server)
+### Option A: USB Plug & Play (Zero-Pairing Recommended)
+1. Plug your Android phone into your computer with **USB Debugging** enabled.
+2. Open **DroidBridge** and tap **USB Setup** on the Home cockpit (or run):
+   ```bash
+   adb reverse tcp:8765 tcp:8765 && adb reverse tcp:8766 tcp:8766 && adb shell pm grant com.aistudio.droidbridge.xkmqpw android.permission.READ_LOGS
+   ```
+3. When **Auto-Trust USB Loopback** is enabled (default ON in **Settings**), local IDE/extension connections over `127.0.0.1` / `::1` (`ws://127.0.0.1:8765/ws` and `http://127.0.0.1:8766/mcp` + `/api/*`) are **automatically authenticated without a 6-digit pairing code or Bearer token**.
+
+### Option B: Connect IDE -> Phone over Wi-Fi (Embedded Device Server)
 1. Open **DroidBridge** on your phone. The **Bridge Foreground Service** starts automatically on:
    - **WebSocket Endpoint**: `ws://<PHONE_IP>:8765/ws` (or `wss://` if Local TLS is enabled in **Settings**)
    - **Embedded MCP Endpoint**: `http://<PHONE_IP>:8766/mcp` (plus SSE stream at `GET /mcp/sse`)
    - **mDNS Advertisements**: `_droidbridge._tcp.` and `_mcp._tcp.`
-2. Note the **6-digit Pairing Code** shown on the Dashboard (5-minute TTL).
+2. Note the **6-digit Pairing Code** shown on the Home cockpit (5-minute TTL).
 3. Exchange the pairing code for a persistent Bearer token:
    - **Via HTTP**: `POST http://<PHONE_IP>:8766/api/pair` with `{"code":"123456","ide_name":"Antigravity Agent","ide_type":"ANTIGRAVITY"}` -> returns `{"ok":true,"token":"db_..."}`
    - **Via WebSocket**: send a `pair_request` message with the 6-digit code.
@@ -31,13 +39,9 @@ DroidBridge runs in **Dual Mode**:
 }
 ```
 
-### Option B: Phone -> IDE (Outbound Client & USB Tether Fallback)
-- **Wi-Fi Discovery / Manual URL**: Tap **Connect IDE** on the Dashboard to scan local mDNS/UDP IDE beacons (`_antigravity._tcp.`, `_cursor._tcp.`, `_opencode._tcp.`, `_mcp._tcp.`) or enter any `ws://` / `wss://` endpoint manually.
-- **USB Tether Fallback**: If Wi-Fi is unavailable, connect via USB and run:
-  ```bash
-  adb reverse tcp:8765 tcp:8765
-  ```
-  Then select the **USB Relay** tab in **Connect IDE** to connect to `ws://127.0.0.1:8765/ws`.
+### Option C: Phone -> IDE (Outbound Client)
+- **Wi-Fi Discovery / Manual URL**: Tap **Connect IDE** on the Home cockpit to scan local mDNS/UDP IDE beacons (`_antigravity._tcp.`, `_cursor._tcp.`, `_opencode._tcp.`, `_mcp._tcp.`) or enter any `ws://` / `wss://` endpoint manually.
+- **USB Tether Outbound**: Run `adb reverse tcp:8765 tcp:8765` and select the **USB** tab in **Connect IDE** to connect outbound to `ws://127.0.0.1:8765/ws`.
 
 ---
 

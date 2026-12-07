@@ -72,6 +72,7 @@ class ScreenCaptureService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var mediaRecorder: MediaRecorder? = null
     private var currentRecordingFile: File? = null
+    private var lastCompletedRecordingFile: File? = null
 
     private var streamDisplay: VirtualDisplay? = null
     private var streamReader: ImageReader? = null
@@ -326,7 +327,16 @@ class ScreenCaptureService : Service() {
         mediaRecorder = null
         virtualDisplay = null
         MediaProjectionHolder.setRecording(false)
-        return currentRecordingFile
+        val completed = currentRecordingFile?.takeIf { it.exists() && it.length() > 0L }
+        if (completed != null) {
+            lastCompletedRecordingFile = completed
+        }
+        return completed ?: currentRecordingFile
+    }
+
+    fun getLatestRecordingFile(): File? {
+        return lastCompletedRecordingFile?.takeIf { it.exists() && it.length() > 0L }
+            ?: currentRecordingFile?.takeIf { !MediaProjectionHolder.isRecording.value && it.exists() && it.length() > 0L }
     }
 
     private fun ensureChannel() {

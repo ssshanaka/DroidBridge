@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -80,6 +81,7 @@ fun AgentPromptCard(
     targetPackage: String,
     samplePrompt: String,
     recentApps: List<InstalledAppSummary>,
+    initiallyExpanded: Boolean = false,
     onSelectFramework: (TargetFrameworkPreset) -> Unit,
     onTargetPackageChange: (String) -> Unit,
     onOpenConnectionGuide: () -> Unit,
@@ -87,186 +89,213 @@ fun AgentPromptCard(
     onSharePrompt: (String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    var cardExpanded by remember { mutableStateOf(initiallyExpanded) }
     var previewExpanded by remember { mutableStateOf(false) }
 
     StudioCard(modifier = modifier.testTag("agent_prompt_card")) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { cardExpanded = !cardExpanded }
+                .minimumInteractiveComponentSize(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Build & Agent Prompt", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "Pick your framework, copy this live prompt into your IDE agent, then compile & monitor.",
+                    text = "AI Agent Prompt & Stack",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Stack: ${frameworkPreset.displayName} • Tap to ${if (cardExpanded) "hide" else "copy prompt"}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(
-                onClick = onOpenConnectionGuide,
-                modifier = Modifier.testTag("open_ide_guide_btn")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("How to Connect")
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Framework Preset Selector
-        Text("Target Stack Preset", style = MaterialTheme.typography.titleSmall)
-        Spacer(Modifier.height(6.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            TargetFrameworkPreset.entries.forEach { preset ->
-                FilterChip(
-                    selected = frameworkPreset == preset,
-                    onClick = { onSelectFramework(preset) },
-                    label = { Text(preset.displayName) },
-                    modifier = Modifier.testTag("framework_chip_${preset.name.lowercase()}")
+            Spacer(Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = onOpenConnectionGuide,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("open_ide_guide_btn")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Guide", maxLines = 1, softWrap = false)
+                }
+                Icon(
+                    imageVector = if (cardExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (cardExpanded) "Collapse prompt card" else "Expand prompt card"
                 )
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        AnimatedVisibility(visible = cardExpanded) {
+            Column(modifier = Modifier.padding(top = 10.dp)) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.height(10.dp))
 
-        // Optional Target Package Input + Quick Suggestions
-        OutlinedTextField(
-            value = targetPackage,
-            onValueChange = onTargetPackageChange,
-            label = { Text("Target App Package (Optional)") },
-            placeholder = { Text("com.example.myapp") },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("target_package_input")
-        )
-
-        if (recentApps.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                recentApps.take(4).forEach { app ->
-                    Surface(
-                        shape = MaterialTheme.shapes.extraSmall,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.clickable { onTargetPackageChange(app.packageName) }
-                    ) {
-                        Text(
-                            text = app.appName,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                Text("Target Stack Preset", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TargetFrameworkPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = frameworkPreset == preset,
+                            onClick = { onSelectFramework(preset) },
+                            label = { Text(preset.displayName, maxLines = 1, softWrap = false) },
+                            modifier = Modifier.testTag("framework_chip_${preset.name.lowercase()}")
                         )
                     }
                 }
-            }
-        }
 
-        Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
-        // Live Prompt Terminal Preview
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(MaterialTheme.shapes.small)
-                .background(TerminalBackground)
-                .padding(12.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { previewExpanded = !previewExpanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Default.Code, contentDescription = null, tint = TerminalCyan, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = "Live Agent Prompt (${frameworkPreset.shortLabel})",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TerminalCyan
-                    )
+                OutlinedTextField(
+                    value = targetPackage,
+                    onValueChange = onTargetPackageChange,
+                    label = { Text("Target App Package (Optional)") },
+                    placeholder = { Text("com.example.myapp") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("target_package_input")
+                )
+
+                if (recentApps.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        recentApps.take(4).forEach { app ->
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.clickable { onTargetPackageChange(app.packageName) }
+                            ) {
+                                Text(
+                                    text = app.appName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
-                Icon(
-                    imageVector = if (previewExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (previewExpanded) "Collapse prompt preview" else "Expand prompt preview",
-                    tint = TerminalTextPrimary
-                )
-            }
 
-            Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(12.dp))
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 76.dp, max = if (previewExpanded) 280.dp else 96.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Text(
-                    text = samplePrompt,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    color = TerminalTextPrimary
-                )
-            }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .background(TerminalBackground)
+                        .padding(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { previewExpanded = !previewExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Code, contentDescription = null, tint = TerminalCyan, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Live Agent Prompt (${frameworkPreset.shortLabel})",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TerminalCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = if (previewExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (previewExpanded) "Collapse prompt preview" else "Expand prompt preview",
+                            tint = TerminalTextPrimary
+                        )
+                    }
 
-            AnimatedVisibility(visible = !previewExpanded) {
-                Text(
-                    text = "Tap header to expand full prompt preview",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.sp,
-                    color = TerminalEmerald,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-        }
+                    Spacer(Modifier.height(6.dp))
 
-        Spacer(Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 76.dp, max = if (previewExpanded) 280.dp else 96.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = samplePrompt,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = TerminalTextPrimary
+                        )
+                    }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = {
-                    clipboard.setText(AnnotatedString(samplePrompt))
-                    onCopyPrompt(samplePrompt)
-                },
-                modifier = Modifier
-                    .weight(1.4f)
-                    .minimumInteractiveComponentSize()
-                    .testTag("copy_agent_prompt_btn"),
-                colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary)
-            ) {
-                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Copy Prompt")
-            }
-            OutlinedButton(
-                onClick = { onSharePrompt(samplePrompt) },
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .testTag("share_agent_prompt_btn")
-            ) {
-                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Send")
+                    AnimatedVisibility(visible = !previewExpanded) {
+                        Text(
+                            text = "Tap header to expand full prompt preview",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            color = TerminalEmerald,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(samplePrompt))
+                            onCopyPrompt(samplePrompt)
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("copy_agent_prompt_btn"),
+                        colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy Prompt", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onSharePrompt(samplePrompt) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("share_agent_prompt_btn")
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Send", maxLines = 1, softWrap = false)
+                    }
+                }
             }
         }
     }
@@ -354,6 +383,7 @@ fun IdeConnectGuideSheet(
                 )
                 OutlinedButton(
                     onClick = onRunSelfCheck,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
@@ -361,7 +391,7 @@ fun IdeConnectGuideSheet(
                 ) {
                     Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Test Local Bridge (/health + MCP)")
+                    Text("Test Local Bridge (/health + MCP)", maxLines = 1, softWrap = false)
                 }
                 if (!selfCheckOutput.isNullOrBlank()) {
                     Row(
@@ -387,11 +417,11 @@ fun IdeConnectGuideSheet(
             // Step 2
             GuideStepContainer(
                 stepNumber = "2",
-                title = "Pair & Register MCP (Optional Manual Config)",
-                description = "Your agent can pair automatically via the Sample Prompt, or you can exchange the pairing code ($pairingCode) manually:"
+                title = "USB Plug & Play or Wi-Fi Pair",
+                description = "Over USB (adb reverse), connections to 127.0.0.1 auto-authenticate without a code. Over Wi-Fi LAN, exchange code ($pairingCode) once:"
             ) {
                 MonospaceEndpointRow(
-                    label = "Pair Command (Returns Bearer Token)",
+                    label = "Pair Command (Wi-Fi LAN Token)",
                     value = pairCurl,
                     onCopied = { onCopyFeedback("Copied curl pair command") }
                 )
@@ -408,11 +438,11 @@ fun IdeConnectGuideSheet(
             // Step 3
             GuideStepContainer(
                 stepNumber = "3",
-                title = "Send Prompt or Connect Your IDE Extension (${frameworkPreset.shortLabel})",
-                description = "Paste the Sample Agent Prompt into your IDE chat—or point your IDE runtime extension at ws://$localIp:$wsPort/ws (DBSF live screen stream + normalized gestures) and POST http://$localIp:$httpMcpPort/api/stage/render for instant zero-APK UI previews."
+                title = "Send Prompt or Connect Extension (${frameworkPreset.shortLabel})",
+                description = "Paste the Sample Agent Prompt into your IDE chat—or point your IDE runtime extension at ws://127.0.0.1:$wsPort/ws (USB) or ws://$localIp:$wsPort/ws (Wi-Fi) for live screen mirroring and instant Stage UI previews."
             ) {
                 MonospaceEndpointRow(
-                    label = "Live Stage Render & Hot-Reload HTTP Endpoints",
+                    label = "Live Stage Render & Hot-Reload Endpoints",
                     value = "http://$localIp:$httpMcpPort/api/stage/render  |  /api/stage/reload",
                     onCopied = { onCopyFeedback("Copied Stage endpoints") }
                 )
@@ -421,6 +451,7 @@ fun IdeConnectGuideSheet(
                         clipboard.setText(AnnotatedString(samplePrompt))
                         onCopyPrompt(samplePrompt)
                     },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
@@ -429,7 +460,7 @@ fun IdeConnectGuideSheet(
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Copy Full Sample Agent Prompt")
+                    Text("Copy Full Agent Prompt", maxLines = 1, softWrap = false)
                 }
             }
         }

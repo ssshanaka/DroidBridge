@@ -93,8 +93,20 @@ class EmbeddedBridgeServer(
     private val sseClients = CopyOnWriteArrayList<SseClientConnection>()
     private val binaryTransfers = ConcurrentHashMap<String, BinaryTransferBuffer>()
 
-    fun start(wsPort: Int, httpMcpPort: Int, tlsEnabled: Boolean) {
+    @Volatile
+    private var trustUsbLoopback: Boolean = true
+
+    fun setTrustUsbLoopback(enabled: Boolean) {
+        trustUsbLoopback = enabled
+    }
+
+    private fun isLoopbackAddress(ip: String): Boolean {
+        return ip == "127.0.0.1" || ip == "::1" || ip == "0:0:0:0:0:0:0:1" || ip.startsWith("127.")
+    }
+
+    fun start(wsPort: Int, httpMcpPort: Int, tlsEnabled: Boolean, trustUsb: Boolean = trustUsbLoopback) {
         stop()
+        trustUsbLoopback = trustUsb
         _serverError.value = null
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         serverScope = scope
@@ -218,6 +230,7 @@ class EmbeddedBridgeServer(
                     put("ws_port", _boundWsPort.value)
                     put("http_mcp_port", _boundHttpPort.value)
                     put("tls", _tlsActive.value)
+                    put("usb_loopback_auto_auth", trustUsbLoopback)
                 }.toString()
                 writeHttpResponse(output, 200, "application/json", payload.toByteArray())
             }
@@ -225,12 +238,48 @@ class EmbeddedBridgeServer(
                 val info = dispatcher.handleGetDeviceInfo().toString()
                 writeHttpResponse(output, 200, "application/json", info.toByteArray())
             }
+            request.method == "GET" && path == "/api/status" -> {
+                if (!isHttpAuthorized(request, remoteIp)) {
+                    writeHttpResponse(
+                        output,
+                        401,
+                        "application/json",
+                        JSONObject().put("ok", false).put("error", "Unauthorized").toString().toByteArray()
+                    )
+                } else {
+                    val statusJson = dispatcher.handleGetStatusSnapshot().toString()
+                    writeHttpResponse(output, 200, "application/json", statusJson.toByteArray())
+                }
+            }
+            request.method == "GET" && path == "/api/recording/latest" -> {
+                if (!isHttpAuthorized(request, remoteIp)) {
+                    writeHttpResponse(
+                        output,
+                        401,
+                        "application/json",
+                        JSONObject().put("ok", false).put("error", "Unauthorized").toString().toByteArray()
+                    )
+                } else {
+                    val file = com.example.service.ScreenCaptureService.instance?.getLatestRecordingFile()
+                    if (file == null || !file.exists()) {
+                        writeHttpResponse(
+                            output,
+                            404,
+                            "application/json",
+                            JSONObject().put("ok", false).put("error", "No completed screen recording available").toString().toByteArray()
+                        )
+                    } else {
+                        val bytes = file.readBytes()
+                        writeHttpResponse(output, 200, "video/mp4", bytes)
+                    }
+                }
+            }
             request.method == "POST" && path == "/mcp" -> {
                 val rawBody = String(bodyBytes, StandardCharsets.UTF_8)
                 val reqJson = runCatching { JSONObject(rawBody) }.getOrNull()
                 val method = reqJson?.optString("method", "") ?: ""
                 val requiresAuth = method == "tools/call"
-                if (requiresAuth && !isHttpAuthorized(request)) {
+                if (requiresAuth && !isHttpAuthorized(request, remoteIp)) {
                     val err = JSONObject().apply {
                         put("jsonrpc", "2.0")
                         put("id", reqJson?.opt("id") ?: JSONObject.NULL)
@@ -272,7 +321,7 @@ class EmbeddedBridgeServer(
                 }
             }
             request.method == "POST" && path == "/api/apk" -> {
-                if (!isHttpAuthorized(request)) {
+                if (!isHttpAuthorized(request, remoteIp)) {
                     writeHttpResponse(
                         output,
                         401,
@@ -305,7 +354,7 @@ class EmbeddedBridgeServer(
                 writeHttpResponse(output, 200, "application/json", stateJson.toByteArray())
             }
             request.method == "POST" && path == "/api/stage/render" -> {
-                if (!isHttpAuthorized(request)) {
+                if (!isHttpAuthorized(request, remoteIp)) {
                     writeHttpResponse(
                         output,
                         401,
@@ -329,7 +378,7 @@ class EmbeddedBridgeServer(
                 }
             }
             request.method == "POST" && path == "/api/stage/reload" -> {
-                if (!isHttpAuthorized(request)) {
+                if (!isHttpAuthorized(request, remoteIp)) {
                     writeHttpResponse(
                         output,
                         401,
@@ -357,7 +406,10 @@ class EmbeddedBridgeServer(
         socket.close()
     }
 
-    private suspend fun isHttpAuthorized(request: HttpHead): Boolean {
+    private suspend fun isHttpAuthorized(request: HttpHead, remoteIp: String): Boolean {
+        if (trustUsbLoopback && isLoopbackAddress(remoteIp)) {
+            return true
+        }
         val auth = request.headers["authorization"]
         val token = auth?.removePrefix("Bearer ")?.removePrefix("bearer ")?.trim()
         if (!token.isNullOrBlank()) {
@@ -461,7 +513,7 @@ class EmbeddedBridgeServer(
         )
         wsClients[sessionId] = conn
 
-        // Allow header-based pre-auth if supplied during WebSocket upgrade
+        // Allow header-based pre-auth OR auto-trust USB loopback (127.0.0.1 via adb reverse)
         val headerToken = request.headers["authorization"]?.removePrefix("Bearer ")?.trim()
             ?: request.headers["x-auth-token"]
         if (!headerToken.isNullOrBlank()) {
@@ -472,6 +524,15 @@ class EmbeddedBridgeServer(
                 conn.ideType = paired.ideType
                 conn.authToken = paired.authToken
             }
+        } else if (trustUsbLoopback && isLoopbackAddress(remoteIp)) {
+            conn.isAuthenticated = true
+            conn.ideName = request.headers["x-ide-name"]?.takeIf { it.isNotBlank() } ?: "USB Loopback IDE"
+            conn.ideType = "ANTIGRAVITY"
+            conn.sendJson(ProtocolTypes.CONNECTION_STATUS, null, JSONObject().apply {
+                put("status", "connected")
+                put("usb_loopback_trusted", true)
+                put("device", android.os.Build.MODEL)
+            })
         }
         refreshSessionsState()
 
@@ -733,6 +794,9 @@ class EmbeddedBridgeServer(
                 )
                 JSONObject().put("ok", true)
             }
+            ProtocolTypes.INSPECT_UI_TREE -> dispatcher.handleInspectUiTree(
+                maxNodes = payload.optInt("max_nodes", 140)
+            )
             else -> JSONObject().put("ok", false).put("error", "Unknown command: $type")
         }
     }

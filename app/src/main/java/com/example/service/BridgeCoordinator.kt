@@ -149,7 +149,7 @@ class BridgeCoordinator(
         started = true
         scope.launch {
             val settings = repository.settings.first()
-            embeddedServer.start(settings.wsPort, settings.httpMcpPort, settings.tlsEnabled)
+            embeddedServer.start(settings.wsPort, settings.httpMcpPort, settings.tlsEnabled, settings.trustUsbLoopback)
             mdnsManager.registerLocalServices(settings.wsPort, settings.httpMcpPort)
             telemetryEngine.start { hasAnyActiveConnection() }
             startServerHeartbeat()
@@ -159,10 +159,14 @@ class BridgeCoordinator(
     fun restartBridgeWithNewSettings() {
         scope.launch {
             val settings = repository.settings.first()
-            embeddedServer.start(settings.wsPort, settings.httpMcpPort, settings.tlsEnabled)
+            embeddedServer.start(settings.wsPort, settings.httpMcpPort, settings.tlsEnabled, settings.trustUsbLoopback)
             mdnsManager.registerLocalServices(settings.wsPort, settings.httpMcpPort)
             _statusBannerMessage.value = "Bridge restarted on WS:${settings.wsPort} / MCP:${settings.httpMcpPort}"
         }
+    }
+
+    fun updateTrustUsbLoopback(enabled: Boolean) {
+        embeddedServer.setTrustUsbLoopback(enabled)
     }
 
     fun stopBridge() {
@@ -895,6 +899,32 @@ class BridgeCoordinator(
             put("avg_frame_time_ms", snap.avgFrameTimeMs)
             put("network_rx_kbps", snap.networkRxKbPerSec)
             put("network_tx_kbps", snap.networkTxKbPerSec)
+        }
+    }
+
+    override suspend fun handleInspectUiTree(maxNodes: Int): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return acc.inspectUiTree(maxNodes.coerceIn(10, 250))
+    }
+
+    override suspend fun handleGetStatusSnapshot(): JSONObject {
+        val settings = repository.settings.first()
+        val deviceInfo = handleGetDeviceInfo()
+        val latestRec = ScreenCaptureService.instance?.getLatestRecordingFile()
+        return deviceInfo.apply {
+            put("app_package", context.packageName)
+            put("ws_port", embeddedServer.boundWsPort.value)
+            put("http_mcp_port", embeddedServer.boundHttpPort.value)
+            put("tls_active", embeddedServer.tlsActive.value)
+            put("usb_loopback_trusted", settings.trustUsbLoopback)
+            put("is_streaming", MediaProjectionHolder.isStreaming.value)
+            put("stream_fps", MediaProjectionHolder.streamFps.value)
+            put("is_recording", MediaProjectionHolder.isRecording.value)
+            put("last_recording_available", latestRec != null)
+            put("last_recording_name", latestRec?.name ?: "")
+            put("last_recording_size_bytes", latestRec?.length() ?: 0L)
+            put("active_sessions", embeddedServer.inboundSessions.value.size)
         }
     }
 

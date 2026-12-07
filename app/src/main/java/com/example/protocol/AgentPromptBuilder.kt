@@ -79,15 +79,15 @@ object AgentPromptBuilder {
             |Exchange the pairing code `$pairingCode` for a persistent Bearer token:
             |- **HTTP**: `POST $pairUrl` with JSON `{"code":"$pairingCode","ide_name":"IDE Agent","ide_type":"ANTIGRAVITY"}` -> use the returned `token` in `Authorization: Bearer <token>`.
             |- **WebSocket**: Connect to `$wsUrl` and send `{"type":"pair_request","payload":{"code":"$pairingCode","ide_name":"IDE Agent","ide_type":"ANTIGRAVITY"}}`.
-            |- **USB Tether Fallback**: Run `adb reverse tcp:$wsPort tcp:$wsPort && adb reverse tcp:$httpMcpPort tcp:$httpMcpPort` and connect to `127.0.0.1:$wsPort` / `127.0.0.1:$httpMcpPort`.
+            |- **USB Plug & Play (Zero-Pairing Loopback)**: Run `adb reverse tcp:$wsPort tcp:$wsPort && adb reverse tcp:$httpMcpPort tcp:$httpMcpPort` and connect directly to `ws://127.0.0.1:$wsPort/ws` / `http://127.0.0.1:$httpMcpPort/mcp` (loopback USB connections are auto-trusted).
             |
             |### Step 2: Available MCP Tools & Simulator Commands
             |- `antigravity_stream_screen` — Start/stop continuous `DBSF` binary JPEG screen stream over WS
             |- `antigravity_inject_tap` / `antigravity_inject_swipe` / `antigravity_inject_text` / `antigravity_press_key` (`BACK`, `HOME`, `RECENTS`, `NOTIFICATIONS`) — Supports normalized `[0.0..1.0]` coords
             |- `antigravity_render_stage_ui` — Push declarative Material 3 JSON UI (`tree`, `state`, `theme`, `focus_stage`) to **Live Stage** in <50ms without APK rebuilds
             |- `antigravity_hot_reload` — Trigger Metro / Flutter / Stage hot reload
-            |- `antigravity_get_device_info` / `antigravity_install_app` / `antigravity_launch_app` / `antigravity_stop_app` / `antigravity_clear_data`
-            |- `antigravity_screenshot` / `antigravity_record_screen` / `antigravity_request_logs` (`logcat`, `backend`, `crash`, `perf`, `agent`)
+            |- `antigravity_get_device_info` / `antigravity_inspect_ui` / `antigravity_install_app` / `antigravity_launch_app` / `antigravity_stop_app` / `antigravity_clear_data`
+            |- `antigravity_screenshot` / `antigravity_record_screen` (`GET /api/recording/latest`) / `antigravity_request_logs` (`logcat`, `backend`, `crash`, `perf`, `agent`)
             |
             |$frameworkSection
             |

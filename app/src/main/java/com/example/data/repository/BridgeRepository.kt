@@ -162,6 +162,7 @@ class BridgeRepository(
 
     suspend fun updatePorts(wsPort: Int, httpMcpPort: Int) = settingsStore.updatePorts(wsPort, httpMcpPort)
     suspend fun setTlsEnabled(enabled: Boolean) = settingsStore.setTlsEnabled(enabled)
+    suspend fun setTrustUsbLoopback(enabled: Boolean) = settingsStore.setTrustUsbLoopback(enabled)
     suspend fun setAutoStartBridge(enabled: Boolean) = settingsStore.setAutoStartBridge(enabled)
     suspend fun setAutoLaunchAfterInstall(enabled: Boolean) = settingsStore.setAutoLaunchAfterInstall(enabled)
     suspend fun setPersistLogsToDatabase(enabled: Boolean) = settingsStore.setPersistLogsToDatabase(enabled)

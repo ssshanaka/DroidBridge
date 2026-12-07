@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
@@ -14,6 +15,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 class DroidBridgeAccessibilityService : AccessibilityService() {
@@ -171,6 +174,71 @@ class DroidBridgeAccessibilityService : AccessibilityService() {
             }
         )
         return deferred.await()
+    }
+
+    fun inspectUiTree(maxNodes: Int = 140): JSONObject {
+        val root = rootInActiveWindow
+            ?: return JSONObject().put("ok", false).put("error", "No active window accessible")
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels.coerceAtLeast(1)
+        val screenH = dm.heightPixels.coerceAtLeast(1)
+        val nodes = JSONArray()
+
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (nodes.length() >= maxNodes || depth > 24) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val viewId = node.viewIdResourceName?.trim().orEmpty()
+            val interesting = node.isClickable || node.isEditable || node.isScrollable ||
+                text.isNotEmpty() || desc.isNotEmpty() || viewId.isNotEmpty()
+
+            if (interesting && rect.width() > 0 && rect.height() > 0) {
+                val cx = ((rect.exactCenterX() / screenW.toFloat()).coerceIn(0f, 1f))
+                val cy = ((rect.exactCenterY() / screenH.toFloat()).coerceIn(0f, 1f))
+                nodes.put(JSONObject().apply {
+                    put("index", nodes.length())
+                    put("depth", depth)
+                    if (text.isNotEmpty()) put("text", text)
+                    if (desc.isNotEmpty()) put("content_description", desc)
+                    if (viewId.isNotEmpty()) put("view_id", viewId)
+                    put("class_name", node.className?.toString()?.substringAfterLast('.') ?: "View")
+                    put("clickable", node.isClickable)
+                    put("editable", node.isEditable)
+                    put("scrollable", node.isScrollable)
+                    put("checked", node.isChecked)
+                    put("focused", node.isFocused)
+                    put("enabled", node.isEnabled)
+                    put("bounds", JSONObject().apply {
+                        put("left", rect.left)
+                        put("top", rect.top)
+                        put("right", rect.right)
+                        put("bottom", rect.bottom)
+                    })
+                    put("center_normalized", JSONObject().apply {
+                        put("x", (cx * 10000).toInt() / 10000.0)
+                        put("y", (cy * 10000).toInt() / 10000.0)
+                    })
+                })
+            }
+
+            for (i in 0 until node.childCount) {
+                if (nodes.length() >= maxNodes) break
+                val child = node.getChild(i) ?: continue
+                visit(child, depth + 1)
+            }
+        }
+
+        visit(root, 0)
+        return JSONObject().apply {
+            put("ok", true)
+            put("package_name", root.packageName?.toString().orEmpty())
+            put("screen_width", screenW)
+            put("screen_height", screenH)
+            put("node_count", nodes.length())
+            put("nodes", nodes)
+        }
     }
 
     companion object {

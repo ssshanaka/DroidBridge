@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -134,6 +135,7 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
     val bannerMessage by viewModel.statusBannerMessage.collectAsStateWithLifecycle()
     val isTourVisible by viewModel.isTourVisible.collectAsStateWithLifecycle()
     val selfCheckOutput by viewModel.selfCheckOutput.collectAsStateWithLifecycle()
+    val logsFocusTrigger by viewModel.logsFocusTrigger.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -156,6 +158,9 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
         settings.monitoredTargetPackage
     ) {
         viewModel.buildLiveAgentPrompt()
+    }
+    val usbSetupCommand = remember(boundWsPort, boundHttpPort) {
+        viewModel.buildUsbQuickSetupCommand()
     }
 
     val useDarkTheme = when (settings.themeMode) {
@@ -317,6 +322,17 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
         }
     }
 
+    // Automatically jump to Logs when user taps App Logs on the Home cockpit
+    LaunchedEffect(logsFocusTrigger) {
+        if (logsFocusTrigger > 0 && currentRoute != BridgeRoutes.ROUTE_LOGS) {
+            navController.navigate(BridgeRoutes.ROUTE_LOGS) {
+                popUpTo(navController.graph.startDestinationId) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     DroidBridgeTheme(
         darkTheme = useDarkTheme,
         dynamicColor = settings.dynamicColor
@@ -352,7 +368,14 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                             contentDescription = label
                                         )
                                     },
-                                    label = { Text(label) },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag(item.testTag)
                                 )
                             }
@@ -390,7 +413,14 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                             contentDescription = label
                                         )
                                     },
-                                    label = { Text(label) },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag(item.testTag)
                                 )
                             }
@@ -412,6 +442,8 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                 DashboardScreen(
                                     isBridgeRunning = isBridgeRunning,
                                     tlsActive = tlsActive,
+                                    trustUsbLoopback = settings.trustUsbLoopback,
+                                    usbSetupCommand = usbSetupCommand,
                                     localIp = deviceTelemetry.localIp,
                                     wsPort = boundWsPort,
                                     httpMcpPort = boundHttpPort,
@@ -462,6 +494,7 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                     onLaunchApp = { viewModel.launchApp(it) },
                                     onStopApp = { viewModel.stopApp(it) },
                                     onClearData = { viewModel.clearAppData(it) },
+                                    onInspectAppLogs = { viewModel.inspectTargetAppLogs(it) },
                                     onRequestNotifications = requestNotifications,
                                     onOpenUnknownApps = openUnknownApps,
                                     onOpenAccessibility = openAccessibility,
@@ -505,6 +538,7 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                     bufferedOfflineCount = bufferedOfflineCount,
                                     frameworkPreset = settings.frameworkPreset,
                                     targetPackage = settings.monitoredTargetPackage,
+                                    logsFocusTrigger = logsFocusTrigger,
                                     onSelectFramework = { viewModel.setFrameworkPreset(it) },
                                     onReplayBuffered = { viewModel.replayBufferedLogs() },
                                     onExportLogs = { filtered ->
@@ -536,6 +570,7 @@ fun DroidBridgeRoot(viewModel: DroidBridgeViewModel) {
                                     inspectorOutput = inspectorOutput,
                                     onUpdatePorts = { ws, mcp -> viewModel.updatePortsAndRestart(ws, mcp) },
                                     onSetTls = { viewModel.setTlsEnabled(it) },
+                                    onSetTrustUsbLoopback = { viewModel.setTrustUsbLoopback(it) },
                                     onSetAutoStart = { viewModel.setAutoStartBridge(it) },
                                     onSetAutoLaunch = { viewModel.setAutoLaunchAfterInstall(it) },
                                     onSetPersistLogs = { viewModel.setPersistLogsToDatabase(it) },

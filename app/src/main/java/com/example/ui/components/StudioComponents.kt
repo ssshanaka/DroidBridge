@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -165,7 +166,9 @@ fun StatusPill(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = fgColor,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -196,7 +199,10 @@ fun MonospaceEndpointRow(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -353,12 +359,17 @@ private fun SetupStepRow(
         Spacer(modifier = Modifier.width(8.dp))
         OutlinedButton(
             onClick = onAction,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .testTag(tag),
             shape = MaterialTheme.shapes.small
         ) {
-            Text(text = if (granted) "Re-check" else actionLabel)
+            Text(
+                text = if (granted) "Ready" else actionLabel,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -521,22 +532,24 @@ fun ApkInstallConfirmationSheet(
             ) {
                 OutlinedButton(
                     onClick = onDecline,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("decline_apk_install_btn")
                 ) {
-                    Text("Decline")
+                    Text("Decline", maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = { onConfirm(autoLaunch) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("confirm_apk_install_btn"),
                     colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary)
                 ) {
-                    Text(if (pending.isUpdate) "Update App" else "Install App")
+                    Text(if (pending.isUpdate) "Update App" else "Install App", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -597,17 +610,17 @@ fun OutboundConnectSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Discover") }
+                    text = { Text("Discover", maxLines = 1, softWrap = false) }
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Manual URL") }
+                    text = { Text("Manual", maxLines = 1, softWrap = false) }
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("USB Relay") }
+                    text = { Text("USB", maxLines = 1, softWrap = false) }
                 )
             }
 
@@ -619,17 +632,22 @@ fun OutboundConnectSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isScanning) "Scanning Wi-Fi (mDNS & UDP)..." else "Scan local network for IDEs",
+                            text = if (isScanning) "Scanning Wi-Fi..." else "Scan Wi-Fi for IDEs",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        Spacer(Modifier.width(8.dp))
                         OutlinedButton(
                             onClick = { if (isScanning) onStopScan() else onStartScan() },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("mdns_scan_toggle_btn")
                         ) {
                             Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isScanning) "Stop" else "Scan")
+                            Text(if (isScanning) "Stop" else "Scan", maxLines = 1, softWrap = false)
                         }
                     }
 

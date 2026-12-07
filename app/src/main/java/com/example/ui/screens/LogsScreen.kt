@@ -37,6 +37,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +76,7 @@ fun LogsScreen(
     bufferedOfflineCount: Int,
     frameworkPreset: TargetFrameworkPreset,
     targetPackage: String,
+    logsFocusTrigger: Int = 0,
     onSelectFramework: (TargetFrameworkPreset) -> Unit,
     onReplayBuffered: () -> Unit,
     onExportLogs: (List<UnifiedLogEvent>) -> Unit,
@@ -84,16 +86,34 @@ fun LogsScreen(
     var selectedChannel by remember { mutableStateOf<LogChannel?>(null) }
     var minLevel by remember { mutableStateOf(LogLevel.VERBOSE) }
     var applyFrameworkFilter by remember { mutableStateOf(false) }
+    var applyPackageFilter by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var isPaused by remember { mutableStateOf(false) }
     var pausedSnapshot by remember { mutableStateOf<List<UnifiedLogEvent>>(emptyList()) }
     var expandedLogId by remember { mutableStateOf<Long?>(null) }
 
+    LaunchedEffect(logsFocusTrigger) {
+        if (logsFocusTrigger > 0 && targetPackage.isNotBlank()) {
+            applyPackageFilter = true
+            selectedChannel = null
+        }
+    }
+
     val activeSource = if (isPaused) pausedSnapshot else logs
-    val filteredLogs = remember(activeSource, selectedChannel, minLevel, searchQuery, applyFrameworkFilter, frameworkPreset, targetPackage) {
+    val filteredLogs = remember(
+        activeSource,
+        selectedChannel,
+        minLevel,
+        searchQuery,
+        applyFrameworkFilter,
+        applyPackageFilter,
+        frameworkPreset,
+        targetPackage
+    ) {
         val q = searchQuery.trim()
         val presetTags = frameworkPreset.logFilterTags
         val pkgTrim = targetPackage.trim()
+        val pkgShort = pkgTrim.substringAfterLast('.')
         activeSource.filter { evt ->
             val matchesChannel = selectedChannel == null || evt.channel == selectedChannel
             val matchesLevel = evt.level.priority >= minLevel.priority
@@ -103,9 +123,13 @@ fun LogsScreen(
                 evt.processName.contains(q, ignoreCase = true)
             val matchesFramework = !applyFrameworkFilter || presetTags.isEmpty() ||
                 presetTags.any { tag -> evt.tag.contains(tag, ignoreCase = true) || evt.message.contains(tag, ignoreCase = true) } ||
-                (pkgTrim.isNotEmpty() && (evt.processName.contains(pkgTrim, ignoreCase = true) || evt.message.contains(pkgTrim, ignoreCase = true))) ||
                 evt.channel == LogChannel.CRASH || evt.channel == LogChannel.PERF
-            matchesChannel && matchesLevel && matchesQuery && matchesFramework
+            val matchesPackage = !applyPackageFilter || pkgTrim.isEmpty() ||
+                evt.processName.contains(pkgTrim, ignoreCase = true) ||
+                evt.message.contains(pkgTrim, ignoreCase = true) ||
+                (pkgShort.isNotBlank() && evt.tag.contains(pkgShort, ignoreCase = true)) ||
+                evt.channel == LogChannel.CRASH
+            matchesChannel && matchesLevel && matchesQuery && matchesFramework && matchesPackage
         }
     }
 
@@ -124,12 +148,19 @@ fun LogsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text("Live Telemetry Stream", style = MaterialTheme.typography.headlineSmall)
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "${filteredLogs.size} events • ${if (isPaused) "Paused" else "Streaming"}",
+                    text = "Live Telemetry Stream",
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${filteredLogs.size} events • ${if (isPaused) "Paused" else "Streaming"}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -186,7 +217,14 @@ fun LogsScreen(
                 Tab(
                     selected = selectedChannel == channel,
                     onClick = { selectedChannel = channel },
-                    text = { Text(channel?.label ?: "All") }
+                    text = {
+                        Text(
+                            text = channel?.label ?: "All",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 )
             }
         }
@@ -196,7 +234,7 @@ fun LogsScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            placeholder = { Text("Filter by tag, message, or process...") },
+            placeholder = { Text("Filter by tag, message, or process...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -209,11 +247,20 @@ fun LogsScreen(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (targetPackage.isNotBlank()) {
+                val shortPkg = targetPackage.substringAfterLast('.')
+                FilterChip(
+                    selected = applyPackageFilter,
+                    onClick = { applyPackageFilter = !applyPackageFilter },
+                    label = { Text("App: $shortPkg", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("log_package_filter_chip")
+                )
+            }
             if (frameworkPreset != TargetFrameworkPreset.ALL) {
                 FilterChip(
                     selected = applyFrameworkFilter,
                     onClick = { applyFrameworkFilter = !applyFrameworkFilter },
-                    label = { Text("${frameworkPreset.shortLabel} Filter") },
+                    label = { Text("${frameworkPreset.shortLabel} Filter", maxLines = 1, softWrap = false) },
                     modifier = Modifier.testTag("log_framework_filter_chip")
                 )
             }
@@ -225,7 +272,7 @@ fun LogsScreen(
                             onSelectFramework(preset)
                             applyFrameworkFilter = true
                         },
-                        label = { Text(preset.shortLabel) }
+                        label = { Text(preset.shortLabel, maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -233,7 +280,7 @@ fun LogsScreen(
                 FilterChip(
                     selected = minLevel == lvl,
                     onClick = { minLevel = lvl },
-                    label = { Text("${lvl.code}+", fontFamily = JetBrainsMonoFamily) },
+                    label = { Text("${lvl.code}+", fontFamily = JetBrainsMonoFamily, maxLines = 1, softWrap = false) },
                     modifier = Modifier.testTag("log_level_chip_${lvl.code}")
                 )
             }

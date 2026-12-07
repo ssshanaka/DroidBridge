@@ -42,6 +42,8 @@ interface BridgeCommandDispatcher {
     suspend fun handleGetDeviceInfo(): JSONObject
     suspend fun handleGetRecentCrashes(): JSONObject
     suspend fun handleGetPerfMetrics(): JSONObject
+    suspend fun handleInspectUiTree(maxNodes: Int = 140): JSONObject
+    suspend fun handleGetStatusSnapshot(): JSONObject
 }
 
 /**
@@ -146,6 +148,7 @@ class McpServerHandler(
                     limit = args.optInt("limit", 100)
                 )
                 "antigravity_get_device_info" -> dispatcher.handleGetDeviceInfo()
+                "antigravity_inspect_ui" -> dispatcher.handleInspectUiTree(args.optInt("max_nodes", 140))
                 else -> return jsonRpcError(id, -32602, "Unknown tool: $toolName")
             }
 
@@ -182,6 +185,7 @@ class McpServerHandler(
             "droidbridge://metrics/perf" -> dispatcher.handleGetPerfMetrics()
             "droidbridge://crashes/recent" -> dispatcher.handleGetRecentCrashes()
             "droidbridge://stage/tree" -> dispatcher.handleGetStageState()
+            "droidbridge://ui/tree" -> dispatcher.handleInspectUiTree(140)
             else -> return jsonRpcError(id, -32002, "Resource not found: $uri")
         }
 
@@ -326,6 +330,12 @@ class McpServerHandler(
                 props = JSONObject(),
                 required = emptyList()
             ))
+            put(toolDef(
+                name = "antigravity_inspect_ui",
+                description = "Inspect the live Android Accessibility UI tree with text, view IDs, clickable/editable flags, and normalized tap coordinates.",
+                props = JSONObject().put("max_nodes", JSONObject().put("type", "integer")),
+                required = emptyList()
+            ))
         }
     }
 
@@ -336,6 +346,7 @@ class McpServerHandler(
             put(resourceDef("droidbridge://metrics/perf", "Performance Snapshot", "Memory, frame drop rate, CPU load, and network I/O"))
             put(resourceDef("droidbridge://crashes/recent", "Crash & ANR Reports", "Recent native crashes, uncaught exceptions, and exit reasons"))
             put(resourceDef("droidbridge://stage/tree", "Live Stage Declarative UI Tree", "Current Live Stage UI JSON tree, state bindings, and revision metrics"))
+            put(resourceDef("droidbridge://ui/tree", "Active Window Accessibility UI Tree", "Live semantic node hierarchy and normalized bounds for automated testing"))
         }
     }
 

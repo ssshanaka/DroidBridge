@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.protocol.PerfSnapshot
@@ -62,7 +63,12 @@ fun DeviceInfoScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Text("Device & Performance", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                text = "Device & Performance",
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         // Hardware & OS Summary
@@ -73,12 +79,19 @@ fun DeviceInfoScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = CobaltPrimary)
-                    Column {
-                        Text(device.model, style = MaterialTheme.typography.titleMedium)
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Android ${device.androidVersion} (API ${device.apiLevel})",
+                            text = device.model,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Android ${device.androidVersion} (API ${device.apiLevel})",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -87,7 +100,7 @@ fun DeviceInfoScreen(
                 Spacer(Modifier.height(12.dp))
 
                 InfoKeyValueRow("Display", "${device.resolution} (${device.densityDpi} dpi)")
-                InfoKeyValueRow("Supported ABIs", device.abis)
+                InfoKeyValueRow("Supported ABIs", device.abis, maxValueLines = 2)
             }
         }
 
@@ -100,7 +113,7 @@ fun DeviceInfoScreen(
                 StudioCard(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.Wifi, contentDescription = null, tint = CobaltPrimary, modifier = Modifier.size(20.dp))
-                        Text("Link", style = MaterialTheme.typography.titleSmall)
+                        Text("Link", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
                     }
                     Spacer(Modifier.height(8.dp))
                     StatusPill(
@@ -111,25 +124,30 @@ fun DeviceInfoScreen(
                     Text(
                         text = device.localIp,
                         fontFamily = JetBrainsMonoFamily,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 StudioCard(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.BatteryChargingFull, contentDescription = null, tint = CobaltPrimary, modifier = Modifier.size(20.dp))
-                        Text("Power", style = MaterialTheme.typography.titleSmall)
+                        Text("Power", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "${device.batteryPercent}%",
                         style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                     Text(
-                        text = "${if (device.isCharging) "Charging" else "Discharging"} • ${"%.1f".format(device.batteryTempC)}°C",
+                        text = "${if (device.isCharging) "Charging" else "Battery"} • ${"%.1f".format(device.batteryTempC)}°C",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -140,7 +158,12 @@ fun DeviceInfoScreen(
             StudioCard(modifier = Modifier.testTag("perf_metrics_card")) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Memory, contentDescription = null, tint = CobaltPrimary)
-                    Text("Live Performance Telemetry", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Live Performance Telemetry",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
 
@@ -148,11 +171,13 @@ fun DeviceInfoScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("System Memory", style = MaterialTheme.typography.bodySmall)
+                    Text("System Memory", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
                     Text(
                         "${perf.usedMemoryMb} / ${perf.totalMemoryMb} MB",
                         fontFamily = JetBrainsMonoFamily,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -167,12 +192,12 @@ fun DeviceInfoScreen(
                 InfoKeyValueRow("App Heap + Native", "${perf.jvmHeapMb} MB")
                 InfoKeyValueRow("Process CPU Load", "${"%.1f".format(perf.cpuLoadPercent)}%")
                 InfoKeyValueRow(
-                    "Frame Timing / Drop",
-                    "${"%.1f".format(perf.avgFrameTimeMs)} ms avg • ${"%.1f".format(perf.droppedFramePercent)}% jank"
+                    "Frame Timing",
+                    "${"%.1f".format(perf.avgFrameTimeMs)} ms • ${"%.1f".format(perf.droppedFramePercent)}% jank"
                 )
                 InfoKeyValueRow(
                     "Network I/O",
-                    "↓ ${"%.1f".format(perf.networkRxKbPerSec)} KB/s  ↑ ${"%.1f".format(perf.networkTxKbPerSec)} KB/s"
+                    "↓${"%.1f".format(perf.networkRxKbPerSec)} ↑${"%.1f".format(perf.networkTxKbPerSec)} KB/s"
                 )
             }
         }
@@ -181,7 +206,9 @@ fun DeviceInfoScreen(
         item {
             Text(
                 "Installed Launchable Apps (${launchableApps.size})",
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -222,24 +249,32 @@ fun DeviceInfoScreen(
 }
 
 @Composable
-private fun InfoKeyValueRow(label: String, value: String) {
+private fun InfoKeyValueRow(label: String, value: String, maxValueLines: Int = 1) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.42f)
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             text = value,
             fontFamily = JetBrainsMonoFamily,
             style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+            maxLines = maxValueLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.58f)
         )
     }
 }

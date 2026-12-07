@@ -40,6 +40,7 @@ class MdnsDiscoveryManager(private val context: Context) {
     private var udpListenerJob: Job? = null
 
     private val serviceTypesToScan = listOf(
+        "_vscode._tcp.",
         "_antigravity._tcp.",
         "_cursor._tcp.",
         "_opencode._tcp.",
@@ -186,6 +187,7 @@ class MdnsDiscoveryManager(private val context: Context) {
     private fun classifyFlavor(name: String, type: String): IdeFlavor {
         val combined = "$name $type".lowercase()
         return when {
+            "vscode" in combined || "vs code" in combined -> IdeFlavor.VSCODE
             "antigravity" in combined -> IdeFlavor.ANTIGRAVITY
             "cursor" in combined -> IdeFlavor.CURSOR
             "opencode" in combined -> IdeFlavor.OPENCODE

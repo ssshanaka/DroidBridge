@@ -48,6 +48,7 @@ data class BridgeSettings(
     val wsPort: Int = 8765,
     val httpMcpPort: Int = 8766,
     val tlsEnabled: Boolean = false,
+    val trustUsbLoopback: Boolean = true,
     val autoStartBridge: Boolean = true,
     val autoLaunchAfterInstall: Boolean = true,
     val requireManualInstallConfirmation: Boolean = true,
@@ -68,6 +69,7 @@ class BridgeSettingsStore(private val context: Context) {
         val WS_PORT = intPreferencesKey("ws_port")
         val HTTP_MCP_PORT = intPreferencesKey("http_mcp_port")
         val TLS_ENABLED = booleanPreferencesKey("tls_enabled")
+        val TRUST_USB_LOOPBACK = booleanPreferencesKey("trust_usb_loopback")
         val AUTO_START_BRIDGE = booleanPreferencesKey("auto_start_bridge")
         val AUTO_LAUNCH_AFTER_INSTALL = booleanPreferencesKey("auto_launch_after_install")
         val PERSIST_LOGS_TO_DB = booleanPreferencesKey("persist_logs_to_db")
@@ -91,6 +93,7 @@ class BridgeSettingsStore(private val context: Context) {
             wsPort = prefs[Keys.WS_PORT] ?: 8765,
             httpMcpPort = prefs[Keys.HTTP_MCP_PORT] ?: 8766,
             tlsEnabled = prefs[Keys.TLS_ENABLED] ?: false,
+            trustUsbLoopback = prefs[Keys.TRUST_USB_LOOPBACK] ?: true,
             autoStartBridge = prefs[Keys.AUTO_START_BRIDGE] ?: true,
             autoLaunchAfterInstall = prefs[Keys.AUTO_LAUNCH_AFTER_INSTALL] ?: true,
             requireManualInstallConfirmation = true,
@@ -115,6 +118,10 @@ class BridgeSettingsStore(private val context: Context) {
 
     suspend fun setTlsEnabled(enabled: Boolean) {
         context.bridgeDataStore.edit { it[Keys.TLS_ENABLED] = enabled }
+    }
+
+    suspend fun setTrustUsbLoopback(enabled: Boolean) {
+        context.bridgeDataStore.edit { it[Keys.TRUST_USB_LOOPBACK] = enabled }
     }
 
     suspend fun setAutoStartBridge(enabled: Boolean) {

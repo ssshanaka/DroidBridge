@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.PairedIdeEntity
@@ -77,6 +78,7 @@ fun SettingsScreen(
     inspectorOutput: String,
     onUpdatePorts: (Int, Int) -> Unit,
     onSetTls: (Boolean) -> Unit,
+    onSetTrustUsbLoopback: (Boolean) -> Unit,
     onSetAutoStart: (Boolean) -> Unit,
     onSetAutoLaunch: (Boolean) -> Unit,
     onSetPersistLogs: (Boolean) -> Unit,
@@ -113,7 +115,12 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            Text("Settings & MCP Server", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                text = "Settings & MCP Server",
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         // Embedded Server & Ports
@@ -126,14 +133,14 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = wsPortInput,
                         onValueChange = { wsPortInput = it.filter(Char::isDigit).take(5) },
-                        label = { Text("WebSocket Port") },
+                        label = { Text("WebSocket Port", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("settings_ws_port_input")
                     )
                     OutlinedTextField(
                         value = httpPortInput,
                         onValueChange = { httpPortInput = it.filter(Char::isDigit).take(5) },
-                        label = { Text("HTTP / MCP Port") },
+                        label = { Text("HTTP / MCP Port", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("settings_mcp_port_input")
                     )
@@ -145,9 +152,15 @@ fun SettingsScreen(
                         val mcp = httpPortInput.toIntOrNull() ?: 8766
                         onUpdatePorts(ws, mcp)
                     },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("settings_apply_ports_btn")
                 ) {
-                    Text("Apply Ports & Restart Bridge")
+                    Text(
+                        text = "Apply Ports & Restart Bridge",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -174,6 +187,13 @@ fun SettingsScreen(
                 Text("Deployment & Security", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(10.dp))
 
+                SettingSwitchRow(
+                    title = "Auto-Trust USB Loopback",
+                    subtitle = "Allow 127.0.0.1 adb reverse sessions without pairing code",
+                    checked = settings.trustUsbLoopback,
+                    tag = "settings_trust_usb_switch",
+                    onCheckedChange = onSetTrustUsbLoopback
+                )
                 SettingSwitchRow(
                     title = "Auto-Launch Installed Apps",
                     subtitle = "Open newly installed app after confirmation",
@@ -217,16 +237,20 @@ fun SettingsScreen(
                         Text(
                             "${mcpTools.size} registered tools • JSON-RPC 2.0 + SSE",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = { showInspectorSheet = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.testTag("open_mcp_inspector_btn")
                     ) {
-                        Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Inspector")
+                        Text("Inspector", maxLines = 1, softWrap = false)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -261,7 +285,7 @@ fun SettingsScreen(
                         FilterChip(
                             selected = settings.maxLogBufferSize == cap,
                             onClick = { onSetMaxLogBuffer(cap) },
-                            label = { Text("$cap lines") }
+                            label = { Text("$cap lines", maxLines = 1, softWrap = false) }
                         )
                     }
                 }
@@ -269,7 +293,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = debugUrlInput,
                     onValueChange = { debugUrlInput = it },
-                    label = { Text("Optional Local Backend Debug Poll URL") },
+                    label = { Text("Optional Local Backend Debug Poll URL", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     placeholder = { Text("http://127.0.0.1:8080/debug/logs") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -280,9 +304,15 @@ fun SettingsScreen(
                         onSetBackendDebugUrl(debugUrlInput)
                         onCopyFeedback("Saved backend debug URL")
                     },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Save Backend Debug URL")
+                    Text(
+                        text = "Save Backend Debug URL",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -339,7 +369,13 @@ fun SettingsScreen(
                         FilterChip(
                             selected = settings.themeMode == mode,
                             onClick = { onSetThemeMode(mode) },
-                            label = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                            label = {
+                                Text(
+                                    mode.name.lowercase().replaceFirstChar { it.uppercase() },
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         )
                     }
                 }
@@ -473,6 +509,7 @@ private fun McpInspectorBottomSheet(
 
             Button(
                 onClick = { onExecuteTool(selectedTool, argsJson) },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
@@ -480,7 +517,12 @@ private fun McpInspectorBottomSheet(
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Execute $selectedTool")
+                Text(
+                    text = "Execute $selectedTool",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             if (inspectorOutput.isNotBlank()) {

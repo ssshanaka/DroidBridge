@@ -150,6 +150,9 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
     private val _selfCheckOutput = MutableStateFlow<String?>(null)
     val selfCheckOutput: StateFlow<String?> = _selfCheckOutput.asStateFlow()
 
+    private val _logsFocusTrigger = MutableStateFlow(0)
+    val logsFocusTrigger: StateFlow<Int> = _logsFocusTrigger.asStateFlow()
+
     init {
         refreshReadinessAndDevice()
         viewModelScope.launch {
@@ -423,6 +426,26 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
             repository.setTlsEnabled(enabled)
             coordinator.restartBridgeWithNewSettings()
         }
+    }
+
+    fun setTrustUsbLoopback(enabled: Boolean) {
+        coordinator.updateTrustUsbLoopback(enabled)
+        viewModelScope.launch {
+            repository.setTrustUsbLoopback(enabled)
+        }
+    }
+
+    fun buildUsbQuickSetupCommand(): String {
+        val ws = boundWsPort.value
+        val http = boundHttpPort.value
+        return "adb reverse tcp:$ws tcp:$ws && adb reverse tcp:$http tcp:$http && adb shell pm grant ${app.packageName} android.permission.READ_LOGS"
+    }
+
+    fun inspectTargetAppLogs(packageName: String) {
+        if (packageName.isNotBlank()) {
+            setMonitoredTargetPackage(packageName)
+        }
+        _logsFocusTrigger.value = _logsFocusTrigger.value + 1
     }
 
     fun setAutoStartBridge(enabled: Boolean) {

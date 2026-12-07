@@ -32,6 +32,7 @@ enum class ConnectionMode(val label: String) {
 }
 
 enum class IdeFlavor(val displayName: String) {
+    VSCODE("VS Code"),
     ANTIGRAVITY("Antigravity Agent"),
     CURSOR("Cursor"),
     OPENCODE("OpenCode"),
@@ -131,6 +132,7 @@ object ProtocolTypes {
     const val AUTH = "auth"
     const val AGENT_LOG = "agent_log"
     const val PING = "ping"
+    const val INSPECT_UI_TREE = "inspect_ui_tree"
 
     // App -> IDE
     const val INSTALL_STATUS = "install_status"

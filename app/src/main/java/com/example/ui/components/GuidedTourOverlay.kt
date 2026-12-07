@@ -97,44 +97,44 @@ fun Modifier.tourTarget(
 val defaultTourSteps = listOf(
     TourStep(
         targetId = TourTargetId.BRIDGE_STATUS,
-        title = "1. Start Your Local Bridge",
-        description = "Toggle DroidBridge ON to run the embedded WebSocket and MCP servers directly on your phone—no persistent ADB cable required.",
+        title = "1. Plug-and-Play USB & Wi-Fi Bridge",
+        description = "Toggle DroidBridge ON, tap USB Setup to copy the 1-tap adb reverse command, or start Live Mirror right from the cockpit.",
         dashboardListIndex = 0
     ),
     TourStep(
         targetId = TourTargetId.ENDPOINTS_PAIRING,
-        title = "2. Live Endpoints & Pairing Code",
-        description = "Tap any endpoint to copy it. Your IDE exchanges the 6-digit pairing code once for a persistent Bearer token stored locally.",
+        title = "2. Zero-Pairing USB or Wi-Fi Code",
+        description = "Localhost 127.0.0.1 USB connections auto-authenticate with zero pairing code. Tap the bar to expand Wi-Fi WebSocket & MCP endpoints.",
         dashboardListIndex = 0
     ),
     TourStep(
-        targetId = TourTargetId.PROMPT_BUILDER,
-        title = "3. Framework Preset & Agent Prompt",
-        description = "Pick Kotlin, React Native, or Flutter, then copy the live Sample Agent Prompt. Paste it into Antigravity, Cursor, or OpenCode to connect and build automatically.",
-        dashboardListIndex = 1
-    ),
-    TourStep(
-        targetId = TourTargetId.CONNECT_IDE,
-        title = "4. Connect Outbound (Wi-Fi or USB)",
-        description = "Need the phone to initiate the link? Tap Connect IDE to auto-discover IDEs on Wi-Fi, enter a custom URL, or use USB adb reverse.",
+        targetId = TourTargetId.QUICK_ACTIONS,
+        title = "3. Quick Studio Actions",
+        description = "Install local APKs, jump to Live Stage for zero-rebuild instant UI previews, capture screenshots, or record video in one tap.",
         dashboardListIndex = 2
     ),
     TourStep(
-        targetId = TourTargetId.QUICK_ACTIONS,
-        title = "5. Mirror, Live Stage & App Control",
-        description = "Start a Live Mirror stream (DBSF), open Live Stage for zero-rebuild instant UI previews, capture screenshots, or install & launch APKs.",
-        dashboardListIndex = 4
-    ),
-    TourStep(
-        targetId = TourTargetId.GUIDED_READINESS,
-        title = "6. Guided Device Permissions",
-        description = "Enable Install Unknown Apps, Accessibility (for AI tap/swipe/key injection), Screen Capture, and optional ADB READ_LOGS for cross-app Logcat.",
+        targetId = TourTargetId.CONNECT_IDE,
+        title = "4. Connect IDE (Wi-Fi or USB)",
+        description = "Wait for your IDE extension to connect, or tap Connect IDE for mDNS auto-discovery, manual URLs, and USB relay commands.",
         dashboardListIndex = 3
     ),
     TourStep(
+        targetId = TourTargetId.GUIDED_READINESS,
+        title = "5. Guided Device Permissions",
+        description = "Enable Install Unknown Apps, Accessibility (for IDE touch/key injection), Screen Capture, and ADB READ_LOGS for live Logcat.",
+        dashboardListIndex = 4
+    ),
+    TourStep(
+        targetId = TourTargetId.PROMPT_BUILDER,
+        title = "6. Framework Stack & Agent Prompt",
+        description = "Expand this drawer to pick Kotlin, React Native, or Flutter and copy the ready-to-paste Sample Agent Prompt with live ports and code.",
+        dashboardListIndex = 5
+    ),
+    TourStep(
         targetId = TourTargetId.NAV_TABS,
-        title = "7. Stage, Logs, Device & Settings",
-        description = "Switch to Stage for instant IDE-pushed UI previews, Logs for framework-filtered output, Device for RAM/CPU/frame metrics, and Settings for the MCP Inspector.",
+        title = "7. Home, Stage, Logs, Device & Settings",
+        description = "Switch to Stage for instant IDE previews, Logs for package-filtered output, Device for CPU/RAM/frame jank metrics, and Settings for USB trust & MCP.",
         dashboardListIndex = null
     )
 )

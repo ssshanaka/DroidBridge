@@ -3,7 +3,7 @@
     <string name="accessibility_service_label">DroidBridge Input &amp; Capture</string>
     <string name="accessibility_service_description">Enables AI IDE agents connected to DroidBridge to inject taps, text input, and capture live screenshots during device testing.</string>
 
-    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_dashboard">Home</string>
     <string name="nav_stage">Stage</string>
     <string name="nav_logs">Logs</string>
     <string name="nav_device">Device</string>

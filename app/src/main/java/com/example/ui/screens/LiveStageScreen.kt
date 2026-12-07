@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -165,13 +166,15 @@ fun LiveStageScreen(
                 Spacer(Modifier.height(10.dp))
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     MetricChip("Render", if (stageState.revision > 0) "${stageState.renderTimeMs} ms" else "—")
                     MetricChip(
-                        "Mirror Stream",
+                        "Mirror",
                         if (isStreamingScreen) "DBSF ${streamFps} FPS" else "Paused",
                         highlight = isStreamingScreen
                     )
@@ -188,6 +191,7 @@ fun LiveStageScreen(
                         onClick = {
                             if (screenCaptureGranted) onToggleScreenStream() else onRequestMediaProjection()
                         },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         colors = if (isStreamingScreen) {
                             ButtonDefaults.buttonColors(containerColor = CrimsonContainer, contentColor = OnCrimsonContainer)
                         } else {
@@ -204,35 +208,39 @@ fun LiveStageScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            when {
+                            text = when {
                                 !screenCaptureGranted -> "Grant Mirror"
                                 isStreamingScreen -> "Stop Mirror"
                                 else -> "Start Mirror"
-                            }
+                            },
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
                     OutlinedButton(
                         onClick = onTriggerHotReload,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("stage_hot_reload_btn")
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Hot Reload")
+                        Text("Hot Reload", maxLines = 1, softWrap = false)
                     }
 
                     Box {
                         OutlinedButton(
                             onClick = { samplesMenuExpanded = true },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("stage_load_sample_btn")
                         ) {
                             Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Samples")
+                            Text("Samples", maxLines = 1, softWrap = false)
                         }
                         DropdownMenu(
                             expanded = samplesMenuExpanded,
@@ -265,13 +273,14 @@ fun LiveStageScreen(
                     if (stageState.revision > 0) {
                         OutlinedButton(
                             onClick = onClearStage,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("stage_clear_btn")
                         ) {
                             Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Clear")
+                            Text("Clear", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -341,6 +350,7 @@ fun LiveStageScreen(
                         )
                         Button(
                             onClick = { onLoadSampleTemplate("kotlin_counter") },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -349,7 +359,12 @@ fun LiveStageScreen(
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Load Interactive Sample Preview")
+                            Text(
+                                text = "Load Interactive Sample Preview",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -449,14 +464,18 @@ private fun MetricChip(label: String, value: String, highlight: Boolean = false)
             Text(
                 text = "$label:",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (highlight) OnEmeraldContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (highlight) OnEmeraldContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
             )
             Text(
                 text = value,
                 fontFamily = JetBrainsMonoFamily,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = if (highlight) OnEmeraldContainer else MaterialTheme.colorScheme.onSurface
+                color = if (highlight) OnEmeraldContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
