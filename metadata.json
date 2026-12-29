@@ -1,6 +1,6 @@
 {
   "name": "DroidBridge",
-  "description": "Local-first Android companion bridge for AI coding IDEs with live logcat streaming, chunked APK deployment, MCP server, and guided device control.",
+  "description": "Local-first Android companion app and VS Code extension for plug-and-play live phone mirroring, APK deployment, telemetry, UI layout auditing, and bidirectional AI agent QA over USB and Wi-Fi.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

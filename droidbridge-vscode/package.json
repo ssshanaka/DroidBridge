@@ -1,7 +1,7 @@
 {
   "name": "droidbridge-vscode",
   "displayName": "DroidBridge — Live Android Simulator & Agent Bridge",
-  "description": "Plug-and-play USB and Wi-Fi live Android phone mirroring, touch/keyboard control, APK deployment, Logcat/crash telemetry, and AI agent MCP tools inside VS Code.",
+  "description": "Plug-and-play USB and Wi-Fi live Android phone mirroring, touch/keyboard control, APK deployment, Logcat/crash telemetry, UI layout auditing, and bidirectional AI agent QA/MCP tools inside VS Code.",
   "version": "1.0.0",
   "publisher": "droidbridge",
   "license": "MIT",
@@ -21,7 +21,9 @@
     "ai-agent",
     "debugging",
     "logcat",
-    "mobile"
+    "mobile",
+    "qa",
+    "ui-testing"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
