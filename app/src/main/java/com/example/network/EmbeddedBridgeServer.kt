@@ -349,6 +349,29 @@ class EmbeddedBridgeServer(
                 onExternalLogIngested(event)
                 writeHttpResponse(output, 200, "application/json", JSONObject().put("ok", true).toString().toByteArray())
             }
+            request.method == "POST" && path == "/api/app-event" -> {
+                val raw = String(bodyBytes, StandardCharsets.UTF_8)
+                val obj = runCatching { JSONObject(raw) }.getOrElse { JSONObject().put("message", raw) }
+                val res = dispatcher.handleIngestCustomAppEvent(obj, "HTTP ($remoteIp)")
+                _protocolEvents.tryEmit("APP_EVENT <- ${obj.optString("event_name", "custom")}")
+                writeHttpResponse(output, 200, "application/json", res.toString().toByteArray())
+            }
+            request.method == "GET" && path == "/api/app-state" -> {
+                if (!isHttpAuthorized(request, remoteIp)) {
+                    writeHttpResponse(output, 401, "application/json", JSONObject().put("ok", false).put("error", "Unauthorized").toString().toByteArray())
+                } else {
+                    val stateJson = dispatcher.handleGetAppState().toString()
+                    writeHttpResponse(output, 200, "application/json", stateJson.toByteArray())
+                }
+            }
+            request.method == "GET" && path == "/api/app-events" -> {
+                if (!isHttpAuthorized(request, remoteIp)) {
+                    writeHttpResponse(output, 401, "application/json", JSONObject().put("ok", false).put("error", "Unauthorized").toString().toByteArray())
+                } else {
+                    val eventsJson = dispatcher.handleGetAppEvents(0L, null, null, 80).toString()
+                    writeHttpResponse(output, 200, "application/json", eventsJson.toByteArray())
+                }
+            }
             request.method == "GET" && path == "/api/stage/state" -> {
                 val stateJson = dispatcher.handleGetStageState().toString()
                 writeHttpResponse(output, 200, "application/json", stateJson.toByteArray())
@@ -795,7 +818,26 @@ class EmbeddedBridgeServer(
                 JSONObject().put("ok", true)
             }
             ProtocolTypes.INSPECT_UI_TREE -> dispatcher.handleInspectUiTree(
-                maxNodes = payload.optInt("max_nodes", 140)
+                maxNodes = payload.optInt("max_nodes", 180),
+                includeAllWindows = payload.optBoolean("include_all_windows", true),
+                includeNonInteractive = payload.optBoolean("include_non_interactive", false)
+            )
+            ProtocolTypes.AUDIT_UI_LAYOUT -> dispatcher.handleAuditUiLayout(
+                includeAllWindows = payload.optBoolean("include_all_windows", true)
+            )
+            ProtocolTypes.GET_APP_STATE -> dispatcher.handleGetAppState()
+            ProtocolTypes.GET_APP_EVENTS -> dispatcher.handleGetAppEvents(
+                sinceSeq = payload.optLong("since_seq", 0L),
+                category = payload.optString("category").takeIf { it.isNotBlank() },
+                packageName = payload.optString("package_name").takeIf { it.isNotBlank() },
+                limit = payload.optInt("limit", 50)
+            )
+            ProtocolTypes.WAIT_FOR_APP_EVENT -> dispatcher.handleWaitForAppEvent(
+                category = payload.optString("category").takeIf { it.isNotBlank() },
+                queryText = payload.optString("query").takeIf { it.isNotBlank() },
+                packageName = payload.optString("package_name").takeIf { it.isNotBlank() },
+                sinceSeq = if (payload.has("since_seq")) payload.optLong("since_seq") else null,
+                timeoutMs = payload.optLong("timeout_ms", 5000L)
             )
             ProtocolTypes.GET_CLIPBOARD -> dispatcher.handleGetClipboard()
             ProtocolTypes.SET_CLIPBOARD -> dispatcher.handleSetClipboard(payload.optString("text", ""))
@@ -803,9 +845,82 @@ class EmbeddedBridgeServer(
                 query = payload.optString("query").takeIf { it.isNotBlank() },
                 viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
                 exact = payload.optBoolean("exact", false),
-                timeoutMs = payload.optLong("timeout_ms", 3500L)
+                timeoutMs = payload.optLong("timeout_ms", 3500L),
+                includeDiff = payload.optBoolean("include_diff", true)
+            )
+            ProtocolTypes.TAP_NODE -> dispatcher.handleTapNode(
+                nodeId = payload.optString("node_id").takeIf { it.isNotBlank() },
+                query = payload.optString("query").takeIf { it.isNotBlank() },
+                viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
+                hint = payload.optString("hint").takeIf { it.isNotBlank() },
+                className = payload.optString("class_name").takeIf { it.isNotBlank() },
+                exact = payload.optBoolean("exact", false),
+                nth = payload.optInt("nth", 0),
+                timeoutMs = payload.optLong("timeout_ms", 3500L),
+                includeDiff = payload.optBoolean("include_diff", true)
+            )
+            ProtocolTypes.DOUBLE_TAP_ELEMENT -> dispatcher.handleDoubleTapElement(
+                nodeId = payload.optString("node_id").takeIf { it.isNotBlank() },
+                query = payload.optString("query").takeIf { it.isNotBlank() },
+                viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
+                exact = payload.optBoolean("exact", false),
+                nth = payload.optInt("nth", 0),
+                timeoutMs = payload.optLong("timeout_ms", 3500L),
+                includeDiff = payload.optBoolean("include_diff", true)
+            )
+            ProtocolTypes.LONG_PRESS_ELEMENT -> dispatcher.handleLongPressElement(
+                nodeId = payload.optString("node_id").takeIf { it.isNotBlank() },
+                query = payload.optString("query").takeIf { it.isNotBlank() },
+                viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
+                exact = payload.optBoolean("exact", false),
+                nth = payload.optInt("nth", 0),
+                durationMs = payload.optLong("duration_ms", 700L),
+                timeoutMs = payload.optLong("timeout_ms", 3500L),
+                includeDiff = payload.optBoolean("include_diff", true)
+            )
+            ProtocolTypes.DRAG_AND_DROP -> dispatcher.handleDragAndDrop(
+                fromNodeId = payload.optString("from_node_id").takeIf { it.isNotBlank() },
+                fromQuery = payload.optString("from_query").takeIf { it.isNotBlank() },
+                toNodeId = payload.optString("to_node_id").takeIf { it.isNotBlank() },
+                toQuery = payload.optString("to_query").takeIf { it.isNotBlank() },
+                x1 = if (payload.has("x1")) payload.optDouble("x1").toFloat() else null,
+                y1 = if (payload.has("y1")) payload.optDouble("y1").toFloat() else null,
+                x2 = if (payload.has("x2")) payload.optDouble("x2").toFloat() else null,
+                y2 = if (payload.has("y2")) payload.optDouble("y2").toFloat() else null,
+                durationMs = payload.optLong("duration_ms", 550L),
+                normalized = payload.optBoolean("normalized", true),
+                includeDiff = payload.optBoolean("include_diff", true)
+            )
+            ProtocolTypes.TYPE_INTO_FIELD -> dispatcher.handleTypeIntoField(
+                nodeId = payload.optString("node_id").takeIf { it.isNotBlank() },
+                query = payload.optString("query").takeIf { it.isNotBlank() },
+                viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
+                hint = payload.optString("hint").takeIf { it.isNotBlank() },
+                text = payload.optString("text", ""),
+                clearFirst = payload.optBoolean("clear_first", true),
+                submit = payload.optBoolean("submit", false),
+                exact = payload.optBoolean("exact", false),
+                timeoutMs = payload.optLong("timeout_ms", 3500L),
+                includeDiff = payload.optBoolean("include_diff", true)
+            )
+            ProtocolTypes.SCROLL_ACTION -> dispatcher.handleScrollAction(
+                direction = payload.optString("direction", "down"),
+                nodeId = payload.optString("node_id").takeIf { it.isNotBlank() },
+                distanceRatio = payload.optDouble("distance_ratio", 0.52).toFloat(),
+                durationMs = payload.optLong("duration_ms", 320L),
+                includeDiff = payload.optBoolean("include_diff", true)
             )
             ProtocolTypes.WAIT_FOR_ELEMENT -> dispatcher.handleWaitForElement(
+                query = payload.optString("query").takeIf { it.isNotBlank() },
+                viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
+                exact = payload.optBoolean("exact", false),
+                timeoutMs = payload.optLong("timeout_ms", 5000L)
+            )
+            ProtocolTypes.WAIT_FOR_IDLE -> dispatcher.handleWaitForIdle(
+                quietMs = payload.optLong("quiet_ms", 450L),
+                timeoutMs = payload.optLong("timeout_ms", 5000L)
+            )
+            ProtocolTypes.WAIT_UNTIL_GONE -> dispatcher.handleWaitUntilGone(
                 query = payload.optString("query").takeIf { it.isNotBlank() },
                 viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
                 exact = payload.optBoolean("exact", false),
@@ -814,7 +929,33 @@ class EmbeddedBridgeServer(
             ProtocolTypes.SCROLL_TO_TEXT -> dispatcher.handleScrollToText(
                 query = payload.optString("query", ""),
                 direction = payload.optString("direction", "down"),
-                maxSwipes = payload.optInt("max_swipes", 6)
+                maxSwipes = payload.optInt("max_swipes", 6),
+                includeDiff = payload.optBoolean("include_diff", true)
+            )
+            ProtocolTypes.ASSERT_ELEMENT_STATE -> dispatcher.handleAssertElementState(
+                nodeId = payload.optString("node_id").takeIf { it.isNotBlank() },
+                query = payload.optString("query").takeIf { it.isNotBlank() },
+                viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
+                hint = payload.optString("hint").takeIf { it.isNotBlank() },
+                exact = payload.optBoolean("exact", false),
+                expectedVisible = payload.optBoolean("expected_visible", true),
+                expectedText = payload.optString("expected_text").takeIf { it.isNotBlank() },
+                expectedEnabled = if (payload.has("expected_enabled")) payload.optBoolean("expected_enabled") else null,
+                expectedChecked = if (payload.has("expected_checked")) payload.optBoolean("expected_checked") else null,
+                expectedSelected = if (payload.has("expected_selected")) payload.optBoolean("expected_selected") else null,
+                expectedFocused = if (payload.has("expected_focused")) payload.optBoolean("expected_focused") else null,
+                expectedError = payload.optString("expected_error").takeIf { it.isNotBlank() },
+                timeoutMs = payload.optLong("timeout_ms", 3500L)
+            )
+            ProtocolTypes.OPEN_DEEP_LINK -> dispatcher.handleOpenDeepLink(
+                uri = payload.optString("uri", ""),
+                packageName = payload.optString("package_name").takeIf { it.isNotBlank() },
+                includeDiff = payload.optBoolean("include_diff", true)
+            )
+            ProtocolTypes.SEND_APP_BROADCAST -> dispatcher.handleSendAppBroadcast(
+                action = payload.optString("action", ""),
+                packageName = payload.optString("package_name").takeIf { it.isNotBlank() },
+                extras = payload.optJSONObject("extras")
             )
             else -> JSONObject().put("ok", false).put("error", "Unknown command: $type")
         }

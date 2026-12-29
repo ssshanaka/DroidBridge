@@ -436,6 +436,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(bundle.screenshotPath));
       }
     }),
+    vscode.commands.registerCommand('droidbridge.auditUiLayout', async () => {
+      if (!bridge.isConnected) {
+        void vscode.window.showWarningMessage('Connect a DroidBridge device first.');
+        return;
+      }
+      const audit = await actions.auditUiLayout(true);
+      const score = Number(audit.score ?? 0);
+      const issues = Number(audit.issue_count ?? 0);
+      const viewBtn = await vscode.window.showInformationMessage(
+        `UI Layout Audit Score: ${score}/100 (${issues} issue${issues === 1 ? '' : 's'})`,
+        'Open JSON Report'
+      );
+      if (viewBtn === 'Open JSON Report') {
+        const doc = await vscode.workspace.openTextDocument({
+          language: 'json',
+          content: JSON.stringify(audit, null, 2)
+        });
+        await vscode.window.showTextDocument(doc);
+      }
+    }),
     vscode.commands.registerCommand('droidbridge.disconnect', () => {
       bridge.disconnect();
       void vscode.window.showInformationMessage('Disconnected from DroidBridge device.');

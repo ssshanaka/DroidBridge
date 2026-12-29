@@ -133,11 +133,26 @@ object ProtocolTypes {
     const val AGENT_LOG = "agent_log"
     const val PING = "ping"
     const val INSPECT_UI_TREE = "inspect_ui_tree"
+    const val AUDIT_UI_LAYOUT = "audit_ui_layout"
+    const val GET_APP_STATE = "get_app_state"
+    const val GET_APP_EVENTS = "get_app_events"
+    const val WAIT_FOR_APP_EVENT = "wait_for_app_event"
     const val GET_CLIPBOARD = "get_clipboard"
     const val SET_CLIPBOARD = "set_clipboard"
     const val TAP_TEXT = "tap_text"
+    const val TAP_NODE = "tap_node"
+    const val DOUBLE_TAP_ELEMENT = "double_tap_element"
+    const val LONG_PRESS_ELEMENT = "long_press_element"
+    const val DRAG_AND_DROP = "drag_and_drop"
+    const val TYPE_INTO_FIELD = "type_into_field"
+    const val SCROLL_ACTION = "scroll_action"
     const val WAIT_FOR_ELEMENT = "wait_for_element"
+    const val WAIT_FOR_IDLE = "wait_for_idle"
+    const val WAIT_UNTIL_GONE = "wait_until_gone"
     const val SCROLL_TO_TEXT = "scroll_to_text"
+    const val ASSERT_ELEMENT_STATE = "assert_element_state"
+    const val OPEN_DEEP_LINK = "open_deep_link"
+    const val SEND_APP_BROADCAST = "send_app_broadcast"
 
     // App -> IDE
     const val INSTALL_STATUS = "install_status"
@@ -152,6 +167,7 @@ object ProtocolTypes {
     const val PAIR_RESPONSE = "pair_response"
     const val PONG = "pong"
     const val COMMAND_ACK = "command_ack"
+    const val APP_EVENT = "app_event"
 }
 
 data class StageRenderState(

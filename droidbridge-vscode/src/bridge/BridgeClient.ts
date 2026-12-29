@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import WebSocket from 'ws';
 import {
   ActiveDeviceConnection,
+  AppBehaviorEventItem,
   DBPK_MAGIC,
   DBPK_TYPE_CHUNK,
   DBPK_TYPE_FINISH,
@@ -51,6 +52,7 @@ export class BridgeClient implements vscode.Disposable {
   private lastOptions: ConnectOptions | undefined;
   private pending = new Map<string, PendingRequest>();
   private logsBuffer: UnifiedLogEntry[] = [];
+  private appEventsBuffer: AppBehaviorEventItem[] = [];
   private latestPerf: PerfSnapshot | undefined;
   private activeConnection: ActiveDeviceConnection | undefined;
   private authToken: string | undefined;
@@ -63,6 +65,9 @@ export class BridgeClient implements vscode.Disposable {
 
   private readonly _onLogsAppended = new vscode.EventEmitter<UnifiedLogEntry[]>();
   readonly onLogsAppended = this._onLogsAppended.event;
+
+  private readonly _onAppEvent = new vscode.EventEmitter<AppBehaviorEventItem>();
+  readonly onAppEvent = this._onAppEvent.event;
 
   private readonly _onPerfUpdated = new vscode.EventEmitter<PerfSnapshot>();
   readonly onPerfUpdated = this._onPerfUpdated.event;
@@ -101,6 +106,10 @@ export class BridgeClient implements vscode.Disposable {
 
   get logs(): UnifiedLogEntry[] {
     return this.logsBuffer;
+  }
+
+  get appEvents(): AppBehaviorEventItem[] {
+    return this.appEventsBuffer;
   }
 
   get perf(): PerfSnapshot | undefined {
@@ -429,6 +438,26 @@ export class BridgeClient implements vscode.Disposable {
         ]);
         break;
       }
+      case 'app_event': {
+        const evt: AppBehaviorEventItem = {
+          seq: Number(payload.seq ?? 0),
+          timestamp_ms: Number(payload.timestamp_ms ?? Date.now()),
+          category: String(payload.category ?? 'app_event'),
+          package_name: String(payload.package_name ?? ''),
+          class_name: String(payload.class_name ?? ''),
+          summary: String(payload.summary ?? ''),
+          details:
+            payload.details && typeof payload.details === 'object'
+              ? (payload.details as Record<string, unknown>)
+              : undefined
+        };
+        this.appEventsBuffer.push(evt);
+        if (this.appEventsBuffer.length > 250) {
+          this.appEventsBuffer = this.appEventsBuffer.slice(-250);
+        }
+        this._onAppEvent.fire(evt);
+        break;
+      }
       case 'perf_metrics': {
         const snap: PerfSnapshot = {
           usedMemoryMb: Number(payload.used_memory_mb ?? 0),
@@ -698,6 +727,7 @@ export class BridgeClient implements vscode.Disposable {
     this._onConnectionChanged.dispose();
     this._onFrame.dispose();
     this._onLogsAppended.dispose();
+    this._onAppEvent.dispose();
     this._onPerfUpdated.dispose();
     this._onInstallStatus.dispose();
     this._onStreamStatus.dispose();

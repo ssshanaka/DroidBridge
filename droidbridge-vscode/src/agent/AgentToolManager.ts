@@ -57,8 +57,53 @@ export class AgentToolManager implements vscode.Disposable {
 
     reg('droidbridge_device_status', async () => jsonResult(await this.actions.getDeviceStatus()));
 
-    reg<{ max_nodes?: number }>('droidbridge_inspect_ui', async (input) =>
-      jsonResult(await this.actions.inspectUiTree(input.max_nodes ?? 140))
+    reg<{ max_nodes?: number; include_all_windows?: boolean; include_non_interactive?: boolean }>(
+      'droidbridge_inspect_ui',
+      async (input) =>
+        jsonResult(
+          await this.actions.inspectUiTree(
+            input.max_nodes ?? 180,
+            input.include_all_windows ?? true,
+            input.include_non_interactive ?? false
+          )
+        )
+    );
+
+    reg<{ include_all_windows?: boolean }>('droidbridge_audit_ui_layout', async (input) =>
+      jsonResult(await this.actions.auditUiLayout(input.include_all_windows ?? true))
+    );
+
+    reg('droidbridge_get_app_state', async () => jsonResult(await this.actions.getAppState()));
+
+    reg<{ since_seq?: number; category?: string; package_name?: string; limit?: number }>(
+      'droidbridge_get_app_events',
+      async (input) =>
+        jsonResult(
+          await this.actions.getAppEvents(
+            input.since_seq ?? 0,
+            input.category,
+            input.package_name,
+            input.limit ?? 50
+          )
+        )
+    );
+
+    reg<{
+      category?: string;
+      query?: string;
+      package_name?: string;
+      since_seq?: number;
+      timeout_ms?: number;
+    }>('droidbridge_wait_for_app_event', async (input) =>
+      jsonResult(
+        await this.actions.waitForAppEvent({
+          category: input.category,
+          query: input.query,
+          packageName: input.package_name,
+          sinceSeq: input.since_seq,
+          timeoutMs: input.timeout_ms ?? 5000
+        })
+      )
     );
 
     reg<{ query?: string; view_id?: string; exact?: boolean; timeout_ms?: number }>(
@@ -74,11 +119,166 @@ export class AgentToolManager implements vscode.Disposable {
         )
     );
 
+    reg<{
+      node_id?: string;
+      query?: string;
+      view_id?: string;
+      hint?: string;
+      class_name?: string;
+      exact?: boolean;
+      nth?: number;
+      timeout_ms?: number;
+      include_diff?: boolean;
+    }>('droidbridge_tap_node', async (input) =>
+      jsonResult(
+        await this.actions.tapNode({
+          nodeId: input.node_id,
+          query: input.query,
+          viewId: input.view_id,
+          hint: input.hint,
+          className: input.class_name,
+          exact: input.exact,
+          nth: input.nth,
+          timeoutMs: input.timeout_ms,
+          includeDiff: input.include_diff
+        })
+      )
+    );
+
+    reg<{
+      node_id?: string;
+      query?: string;
+      view_id?: string;
+      exact?: boolean;
+      nth?: number;
+      timeout_ms?: number;
+    }>('droidbridge_double_tap_element', async (input) =>
+      jsonResult(
+        await this.actions.doubleTapElement({
+          nodeId: input.node_id,
+          query: input.query,
+          viewId: input.view_id,
+          exact: input.exact,
+          nth: input.nth,
+          timeoutMs: input.timeout_ms
+        })
+      )
+    );
+
+    reg<{
+      node_id?: string;
+      query?: string;
+      view_id?: string;
+      exact?: boolean;
+      nth?: number;
+      duration_ms?: number;
+      timeout_ms?: number;
+    }>('droidbridge_long_press_element', async (input) =>
+      jsonResult(
+        await this.actions.longPressElement({
+          nodeId: input.node_id,
+          query: input.query,
+          viewId: input.view_id,
+          exact: input.exact,
+          nth: input.nth,
+          durationMs: input.duration_ms,
+          timeoutMs: input.timeout_ms
+        })
+      )
+    );
+
+    reg<{
+      from_node_id?: string;
+      from_query?: string;
+      to_node_id?: string;
+      to_query?: string;
+      x1?: number;
+      y1?: number;
+      x2?: number;
+      y2?: number;
+      duration_ms?: number;
+      normalized?: boolean;
+    }>('droidbridge_drag_and_drop', async (input) =>
+      jsonResult(
+        await this.actions.dragAndDrop({
+          fromNodeId: input.from_node_id,
+          fromQuery: input.from_query,
+          toNodeId: input.to_node_id,
+          toQuery: input.to_query,
+          x1: input.x1,
+          y1: input.y1,
+          x2: input.x2,
+          y2: input.y2,
+          durationMs: input.duration_ms,
+          normalized: input.normalized
+        })
+      )
+    );
+
+    reg<{
+      node_id?: string;
+      query?: string;
+      view_id?: string;
+      hint?: string;
+      text: string;
+      clear_first?: boolean;
+      submit?: boolean;
+      exact?: boolean;
+      timeout_ms?: number;
+    }>('droidbridge_type_into_field', async (input) =>
+      jsonResult(
+        await this.actions.typeIntoField({
+          nodeId: input.node_id,
+          query: input.query,
+          viewId: input.view_id,
+          hint: input.hint,
+          text: input.text ?? '',
+          clearFirst: input.clear_first,
+          submit: input.submit,
+          exact: input.exact,
+          timeoutMs: input.timeout_ms
+        })
+      )
+    );
+
+    reg<{
+      direction?: 'down' | 'up' | 'left' | 'right';
+      node_id?: string;
+      distance_ratio?: number;
+      duration_ms?: number;
+    }>('droidbridge_scroll_action', async (input) =>
+      jsonResult(
+        await this.actions.scrollAction({
+          direction: input.direction,
+          nodeId: input.node_id,
+          distanceRatio: input.distance_ratio,
+          durationMs: input.duration_ms
+        })
+      )
+    );
+
     reg<{ query?: string; view_id?: string; exact?: boolean; timeout_ms?: number }>(
       'droidbridge_wait_for_element',
       async (input) =>
         jsonResult(
           await this.actions.waitForElement(
+            input.query,
+            input.view_id,
+            input.exact ?? false,
+            input.timeout_ms ?? 5000
+          )
+        )
+    );
+
+    reg<{ quiet_ms?: number; timeout_ms?: number }>('droidbridge_wait_for_idle', async (input) =>
+      jsonResult(await this.actions.waitForIdle(input.quiet_ms ?? 450, input.timeout_ms ?? 5000))
+    );
+
+    reg<{ query?: string; view_id?: string; exact?: boolean; timeout_ms?: number }>(
+      'droidbridge_wait_until_gone',
+      async (input) =>
+        jsonResult(
+          await this.actions.waitUntilGone(
             input.query,
             input.view_id,
             input.exact ?? false,
@@ -100,6 +300,40 @@ export class AgentToolManager implements vscode.Disposable {
         )
     );
 
+    reg<{
+      node_id?: string;
+      query?: string;
+      view_id?: string;
+      hint?: string;
+      exact?: boolean;
+      expected_visible?: boolean;
+      expected_text?: string;
+      expected_enabled?: boolean;
+      expected_checked?: boolean;
+      expected_selected?: boolean;
+      expected_focused?: boolean;
+      expected_error?: string;
+      timeout_ms?: number;
+    }>('droidbridge_assert_element_state', async (input) =>
+      jsonResult(
+        await this.actions.assertElementState({
+          nodeId: input.node_id,
+          query: input.query,
+          viewId: input.view_id,
+          hint: input.hint,
+          exact: input.exact,
+          expectedVisible: input.expected_visible,
+          expectedText: input.expected_text,
+          expectedEnabled: input.expected_enabled,
+          expectedChecked: input.expected_checked,
+          expectedSelected: input.expected_selected,
+          expectedFocused: input.expected_focused,
+          expectedError: input.expected_error,
+          timeoutMs: input.timeout_ms
+        })
+      )
+    );
+
     reg<{ query: string; direction?: 'down' | 'up' | 'left' | 'right'; max_swipes?: number }>(
       'droidbridge_scroll_to_text',
       async (input) =>
@@ -111,6 +345,38 @@ export class AgentToolManager implements vscode.Disposable {
           )
         )
     );
+
+    reg<{ uri: string; package_name?: string }>('droidbridge_open_deep_link', async (input) =>
+      jsonResult(await this.actions.openDeepLink(input.uri ?? '', input.package_name))
+    );
+
+    reg<{ action: string; package_name?: string; extras?: Record<string, unknown> }>(
+      'droidbridge_send_app_broadcast',
+      async (input) =>
+        jsonResult(await this.actions.sendAppBroadcast(input.action ?? '', input.package_name, input.extras))
+    );
+
+    reg<{
+      name: string;
+      stop_on_failure?: boolean;
+      default_timeout_ms?: number;
+      capture_failure_bundle?: boolean;
+      steps: Array<{
+        label?: string;
+        action: string;
+        params?: Record<string, unknown>;
+        continue_on_failure?: boolean;
+      }>;
+    }>('droidbridge_run_qa_scenario', async (input) => {
+      const execOut = await this.actions.runQaScenario({
+        name: input.name ?? 'QA Scenario',
+        stop_on_failure: input.stop_on_failure,
+        default_timeout_ms: input.default_timeout_ms,
+        capture_failure_bundle: input.capture_failure_bundle,
+        steps: Array.isArray(input.steps) ? input.steps : []
+      });
+      return jsonWithOptionalImage(execOut.report, execOut.failureScreenshotBase64);
+    });
 
     reg<{ action: 'get' | 'set'; text?: string }>('droidbridge_clipboard', async (input) =>
       jsonResult(await this.actions.clipboard(input.action === 'set' ? 'set' : 'get', input.text))

@@ -145,6 +145,11 @@
         "command": "droidbridge.captureDebugBundle",
         "title": "DroidBridge: Capture One-Call Failure & Debug Bundle",
         "icon": "$(bug)"
+      },
+      {
+        "command": "droidbridge.auditUiLayout",
+        "title": "DroidBridge: Audit Live UI Placements & Layout Health",
+        "icon": "$(checklist)"
       }
     ],
     "menus": {
@@ -598,6 +603,278 @@
             "dev_server_url": { "type": "string" }
           },
           "required": ["framework"]
+        }
+      },
+      {
+        "name": "droidbridge_audit_ui_layout",
+        "displayName": "DroidBridge Audit UI Placements & Layout",
+        "modelDescription": "Audit the live Android screen for overlapping interactive controls, off-screen clipping, small (<48dp) touch targets, and missing accessibility labels.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "include_all_windows": { "type": "boolean" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_get_app_state",
+        "displayName": "DroidBridge Get App State",
+        "modelDescription": "Return foreground package, active window class, window stack (dialogs/overlays), IME keyboard visibility/height, recent toasts, recent custom app hook events, and crash count.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": { "type": "object", "properties": {} }
+      },
+      {
+        "name": "droidbridge_get_app_events",
+        "displayName": "DroidBridge Get Live App Events",
+        "modelDescription": "Retrieve sequenced real-time app behavior events (screen_changed, toast, dialog_opened, view_clicked, scrolled, text_changed, custom_app_event, crash) since a cursor seq.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "since_seq": { "type": "integer" },
+            "category": { "type": "string" },
+            "package_name": { "type": "string" },
+            "limit": { "type": "integer" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_wait_for_app_event",
+        "displayName": "DroidBridge Wait for App Event",
+        "modelDescription": "Wait until a matching real-time app behavior event (screen transition, toast, dialog, or custom app broadcast) fires on the phone.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "category": { "type": "string" },
+            "query": { "type": "string" },
+            "package_name": { "type": "string" },
+            "since_seq": { "type": "integer" },
+            "timeout_ms": { "type": "integer" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_tap_node",
+        "displayName": "DroidBridge Tap Element by Node ID or Selector",
+        "modelDescription": "Tap a UI element by snapshot node_id (e.g. 'n12') or selector (query, view_id, hint, class_name, nth) and return an automatic after-action state_diff.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "node_id": { "type": "string" },
+            "query": { "type": "string" },
+            "view_id": { "type": "string" },
+            "hint": { "type": "string" },
+            "class_name": { "type": "string" },
+            "exact": { "type": "boolean" },
+            "nth": { "type": "integer" },
+            "timeout_ms": { "type": "integer" },
+            "include_diff": { "type": "boolean" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_double_tap_element",
+        "displayName": "DroidBridge Double Tap Element",
+        "modelDescription": "Double-tap a UI element by node_id or selector and return automatic state_diff.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "node_id": { "type": "string" },
+            "query": { "type": "string" },
+            "view_id": { "type": "string" },
+            "exact": { "type": "boolean" },
+            "nth": { "type": "integer" },
+            "timeout_ms": { "type": "integer" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_long_press_element",
+        "displayName": "DroidBridge Long Press Element",
+        "modelDescription": "Long-press a UI element by node_id or selector and return automatic state_diff.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "node_id": { "type": "string" },
+            "query": { "type": "string" },
+            "view_id": { "type": "string" },
+            "exact": { "type": "boolean" },
+            "nth": { "type": "integer" },
+            "duration_ms": { "type": "integer" },
+            "timeout_ms": { "type": "integer" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_drag_and_drop",
+        "displayName": "DroidBridge Drag and Drop",
+        "modelDescription": "Drag from a source element or coordinates to a destination element or coordinates and return automatic state_diff.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "from_node_id": { "type": "string" },
+            "from_query": { "type": "string" },
+            "to_node_id": { "type": "string" },
+            "to_query": { "type": "string" },
+            "x1": { "type": "number" },
+            "y1": { "type": "number" },
+            "x2": { "type": "number" },
+            "y2": { "type": "number" },
+            "duration_ms": { "type": "integer" },
+            "normalized": { "type": "boolean" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_type_into_field",
+        "displayName": "DroidBridge Type Into Form Field",
+        "modelDescription": "Find an editable text field by node_id/query/view_id/hint, focus it, optionally clear existing text, type text, optionally submit via IME Enter, and return verified text plus state_diff.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "node_id": { "type": "string" },
+            "query": { "type": "string" },
+            "view_id": { "type": "string" },
+            "hint": { "type": "string" },
+            "text": { "type": "string" },
+            "clear_first": { "type": "boolean" },
+            "submit": { "type": "boolean" },
+            "exact": { "type": "boolean" },
+            "timeout_ms": { "type": "integer" }
+          },
+          "required": ["text"]
+        }
+      },
+      {
+        "name": "droidbridge_scroll_action",
+        "displayName": "DroidBridge Scroll Screen or Container",
+        "modelDescription": "Scroll a specific container node_id or screen in a direction (down, up, left, right), reporting reached_end and state_diff.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "direction": { "type": "string", "enum": ["down", "up", "left", "right"] },
+            "node_id": { "type": "string" },
+            "distance_ratio": { "type": "number" },
+            "duration_ms": { "type": "integer" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_wait_for_idle",
+        "displayName": "DroidBridge Wait for UI Idle",
+        "modelDescription": "Wait until UI animations and content mutations settle for a quiet period before continuing QA assertions.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "quiet_ms": { "type": "integer" },
+            "timeout_ms": { "type": "integer" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_wait_until_gone",
+        "displayName": "DroidBridge Wait Until Element Gone",
+        "modelDescription": "Wait until a loading spinner, dialog, or element disappears from screen.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": { "type": "string" },
+            "view_id": { "type": "string" },
+            "exact": { "type": "boolean" },
+            "timeout_ms": { "type": "integer" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_assert_element_state",
+        "displayName": "DroidBridge Assert Element State",
+        "modelDescription": "Assert an element visibility, text, enabled, checked, selected, focused, or error_text state.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "node_id": { "type": "string" },
+            "query": { "type": "string" },
+            "view_id": { "type": "string" },
+            "hint": { "type": "string" },
+            "exact": { "type": "boolean" },
+            "expected_visible": { "type": "boolean" },
+            "expected_text": { "type": "string" },
+            "expected_enabled": { "type": "boolean" },
+            "expected_checked": { "type": "boolean" },
+            "expected_selected": { "type": "boolean" },
+            "expected_focused": { "type": "boolean" },
+            "expected_error": { "type": "string" },
+            "timeout_ms": { "type": "integer" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_open_deep_link",
+        "displayName": "DroidBridge Open Deep Link",
+        "modelDescription": "Open an Android deep link URI (ACTION_VIEW), optionally targeting a package, and return state_diff.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "uri": { "type": "string" },
+            "package_name": { "type": "string" }
+          },
+          "required": ["uri"]
+        }
+      },
+      {
+        "name": "droidbridge_send_app_broadcast",
+        "displayName": "DroidBridge Send Custom App Broadcast",
+        "modelDescription": "Send a custom Android Intent broadcast with JSON extras to a target app under test.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string" },
+            "package_name": { "type": "string" },
+            "extras": { "type": "object" }
+          },
+          "required": ["action"]
+        }
+      },
+      {
+        "name": "droidbridge_run_qa_scenario",
+        "displayName": "DroidBridge Run Multi-Step QA Scenario",
+        "modelDescription": "Execute a declarative multi-step QA scenario (launch, tap, type, scroll, wait, assert, audit_ui_layout, assert_no_crashes) with automatic failure bundles and saved workspace JSON reports.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string" },
+            "stop_on_failure": { "type": "boolean" },
+            "default_timeout_ms": { "type": "integer" },
+            "capture_failure_bundle": { "type": "boolean" },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": { "type": "string" },
+                  "action": { "type": "string" },
+                  "params": { "type": "object" },
+                  "continue_on_failure": { "type": "boolean" }
+                },
+                "required": ["action"]
+              }
+            }
+          },
+          "required": ["name", "steps"]
         }
       }
     ]

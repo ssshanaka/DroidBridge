@@ -1,6 +1,7 @@
 package com.example.service
 
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
+import androidx.core.content.ContextCompat
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -138,8 +140,44 @@ class BridgeCoordinator(
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private var heartbeatJob: Job? = null
+    private var appEventStreamJob: Job? = null
     private var recordingTimerJob: Job? = null
+    private var appEventReceiverRegistered = false
     private var started = false
+
+    private val customAppEventReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent == null) return
+            val eventName = intent.getStringExtra("event_name")
+                ?: intent.getStringExtra("name")
+                ?: "custom_event"
+            val pkg = intent.getStringExtra("package_name")
+                ?: intent.getStringExtra("package")
+                ?: AppBehaviorEventBus.activePackageName
+            val screen = intent.getStringExtra("screen").orEmpty()
+            val summary = intent.getStringExtra("summary")
+                ?: intent.getStringExtra("message")
+                ?: "$eventName${if (screen.isNotBlank()) " @ $screen" else ""}"
+            val stateRaw = intent.getStringExtra("state_json") ?: intent.getStringExtra("data_json")
+            val details = JSONObject().apply {
+                put("event_name", eventName)
+                if (screen.isNotBlank()) put("screen", screen)
+                intent.getStringExtra("correlation_id")?.takeIf { it.isNotBlank() }?.let { put("correlation_id", it) }
+                intent.getStringExtra("severity")?.takeIf { it.isNotBlank() }?.let { put("severity", it) }
+                if (!stateRaw.isNullOrBlank()) {
+                    val parsed = runCatching { JSONObject(stateRaw) }.getOrNull()
+                    if (parsed != null) put("state", parsed) else put("state_raw", stateRaw.take(1024))
+                }
+            }
+            AppBehaviorEventBus.record(
+                category = "custom_app_event",
+                packageName = pkg,
+                className = screen,
+                summary = summary.take(240),
+                details = details
+            )
+        }
+    }
 
     fun initializeOnAppLaunch() {
         scope.launch {
@@ -153,12 +191,40 @@ class BridgeCoordinator(
     fun startBridgeInternal() {
         if (started) return
         started = true
+        registerCustomAppEventHook()
+        startAppEventStreaming()
         scope.launch {
             val settings = repository.settings.first()
             embeddedServer.start(settings.wsPort, settings.httpMcpPort, settings.tlsEnabled, settings.trustUsbLoopback)
             mdnsManager.registerLocalServices(settings.wsPort, settings.httpMcpPort)
             telemetryEngine.start { hasAnyActiveConnection() }
             startServerHeartbeat()
+        }
+    }
+
+    private fun registerCustomAppEventHook() {
+        if (appEventReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter(ACTION_CUSTOM_APP_EVENT)
+            ContextCompat.registerReceiver(context, customAppEventReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            appEventReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterCustomAppEventHook() {
+        if (!appEventReceiverRegistered) return
+        runCatching { context.unregisterReceiver(customAppEventReceiver) }
+        appEventReceiverRegistered = false
+    }
+
+    private fun startAppEventStreaming() {
+        appEventStreamJob?.cancel()
+        appEventStreamJob = scope.launch {
+            AppBehaviorEventBus.events.collect { evt ->
+                if (hasAnyActiveConnection()) {
+                    broadcastBoth(ProtocolTypes.APP_EVENT, evt.toJson())
+                }
+            }
         }
     }
 
@@ -179,6 +245,9 @@ class BridgeCoordinator(
         started = false
         heartbeatJob?.cancel()
         heartbeatJob = null
+        appEventStreamJob?.cancel()
+        appEventStreamJob = null
+        unregisterCustomAppEventHook()
         mdnsManager.stopDiscovery()
         mdnsManager.unregisterLocalServices()
         outboundClient.disconnect()
@@ -433,13 +502,55 @@ class BridgeCoordinator(
         }
     }
 
+    private fun currentCrashCount(): Int {
+        return telemetryEngine.logs.value.count { it.channel == LogChannel.CRASH }
+    }
+
+    private suspend fun withActionDiff(
+        includeDiff: Boolean = true,
+        settleMs: Long = 350L,
+        block: suspend () -> JSONObject
+    ): JSONObject {
+        if (!includeDiff) return block()
+        val acc = DroidBridgeAccessibilityService.instance.value
+        val preSeq = AppBehaviorEventBus.currentSeq()
+        val preCrashes = currentCrashCount()
+        val before = acc?.captureUiFingerprint(preCrashes)
+
+        val result = block()
+        if (!result.optBoolean("ok", true)) return result
+
+        val clampedSettle = settleMs.coerceIn(120L, 1200L)
+        val waitStart = System.currentTimeMillis()
+        delay(minOf(200L, clampedSettle))
+        while (System.currentTimeMillis() - waitStart < clampedSettle) {
+            if (System.currentTimeMillis() - AppBehaviorEventBus.lastUiMutationMs >= 160L) break
+            delay(60L)
+        }
+        val actualSettle = System.currentTimeMillis() - waitStart
+        val postCrashes = currentCrashCount()
+        val after = acc?.captureUiFingerprint(postCrashes)
+        val events = AppBehaviorEventBus.query(sinceSeq = preSeq, limit = 16)
+        val diff = UiLayoutAuditor.computeStateDiff(
+            before = before,
+            after = after,
+            eventsTriggered = events,
+            newCrashCount = (postCrashes - preCrashes).coerceAtLeast(0),
+            settleMs = actualSettle
+        )
+        result.put("state_diff", diff)
+        return result
+    }
+
     override suspend fun handleLaunchApp(packageName: String): JSONObject {
         if (packageName.isBlank()) return JSONObject().put("ok", false).put("error", "package_name required")
         val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
             ?: return JSONObject().put("ok", false).put("error", "No launchable activity for $packageName")
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(launchIntent)
-        return JSONObject().put("ok", true).put("package_name", packageName).put("action", "launched")
+        return withActionDiff(includeDiff = true, settleMs = 650L) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launchIntent)
+            JSONObject().put("ok", true).put("package_name", packageName).put("action", "launched")
+        }
     }
 
     override suspend fun handleStopApp(packageName: String): JSONObject {
@@ -589,8 +700,10 @@ class BridgeCoordinator(
     override suspend fun handleInjectTap(x: Float, y: Float, normalized: Boolean): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        val ok = acc.injectTap(x, y, normalized)
-        return JSONObject().put("ok", ok).put("x", x).put("y", y).put("normalized", normalized)
+        return withActionDiff(includeDiff = true, settleMs = 320L) {
+            val ok = acc.injectTap(x, y, normalized)
+            JSONObject().put("ok", ok).put("x", x).put("y", y).put("normalized", normalized)
+        }
     }
 
     override suspend fun handleInjectSwipe(
@@ -603,15 +716,17 @@ class BridgeCoordinator(
     ): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        val ok = acc.injectSwipe(x1, y1, x2, y2, durationMs, normalized)
-        return JSONObject().apply {
-            put("ok", ok)
-            put("x1", x1)
-            put("y1", y1)
-            put("x2", x2)
-            put("y2", y2)
-            put("duration_ms", durationMs)
-            put("normalized", normalized)
+        return withActionDiff(includeDiff = true, settleMs = 320L) {
+            val ok = acc.injectSwipe(x1, y1, x2, y2, durationMs, normalized)
+            JSONObject().apply {
+                put("ok", ok)
+                put("x1", x1)
+                put("y1", y1)
+                put("x2", x2)
+                put("y2", y2)
+                put("duration_ms", durationMs)
+                put("normalized", normalized)
+            }
         }
     }
 
@@ -623,22 +738,28 @@ class BridgeCoordinator(
     ): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        val ok = acc.injectLongPress(x, y, durationMs, normalized)
-        return JSONObject().put("ok", ok).put("x", x).put("y", y).put("normalized", normalized)
+        return withActionDiff(includeDiff = true, settleMs = 350L) {
+            val ok = acc.injectLongPress(x, y, durationMs, normalized)
+            JSONObject().put("ok", ok).put("x", x).put("y", y).put("normalized", normalized)
+        }
     }
 
     override suspend fun handleInjectText(text: String): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        val ok = acc.injectText(text)
-        return JSONObject().put("ok", ok).put("length", text.length)
+        return withActionDiff(includeDiff = true, settleMs = 260L) {
+            val ok = acc.injectText(text)
+            JSONObject().put("ok", ok).put("length", text.length)
+        }
     }
 
     override suspend fun handlePressKey(key: String): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        val ok = acc.pressGlobalKey(key)
-        return JSONObject().put("ok", ok).put("key", key.uppercase())
+        return withActionDiff(includeDiff = true, settleMs = 340L) {
+            val ok = acc.pressGlobalKey(key)
+            JSONObject().put("ok", ok).put("key", key.uppercase())
+        }
     }
 
     override suspend fun handleHotUiPatch(payload: JSONObject, sourceIde: String): JSONObject {
@@ -919,10 +1040,65 @@ class BridgeCoordinator(
         }
     }
 
-    override suspend fun handleInspectUiTree(maxNodes: Int): JSONObject {
+    override suspend fun handleInspectUiTree(
+        maxNodes: Int,
+        includeAllWindows: Boolean,
+        includeNonInteractive: Boolean
+    ): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        return acc.inspectUiTree(maxNodes.coerceIn(10, 250))
+        return acc.inspectUiTree(maxNodes.coerceIn(20, 350), includeAllWindows, includeNonInteractive)
+    }
+
+    override suspend fun handleAuditUiLayout(includeAllWindows: Boolean): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return acc.auditUiLayout(includeAllWindows)
+    }
+
+    override suspend fun handleGetAppState(): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+        val crashCount = currentCrashCount()
+        return acc?.getAppStateSummary(crashCount) ?: JSONObject().apply {
+            put("ok", true)
+            put("accessibility_enabled", false)
+            put("package_name", AppBehaviorEventBus.activePackageName)
+            put("active_window", AppBehaviorEventBus.activeWindowClass)
+            put("latest_event_seq", AppBehaviorEventBus.currentSeq())
+            put("crash_count", crashCount)
+            put("recent_custom_events", AppBehaviorEventBus.toJsonArray(AppBehaviorEventBus.recentByCategory("custom_app_event", 8)))
+        }
+    }
+
+    override suspend fun handleGetAppEvents(
+        sinceSeq: Long,
+        category: String?,
+        packageName: String?,
+        limit: Int
+    ): JSONObject {
+        val events = AppBehaviorEventBus.query(sinceSeq, category, packageName, limit)
+        return JSONObject().apply {
+            put("ok", true)
+            put("latest_seq", AppBehaviorEventBus.currentSeq())
+            put("count", events.size)
+            put("events", AppBehaviorEventBus.toJsonArray(events))
+        }
+    }
+
+    override suspend fun handleWaitForAppEvent(
+        category: String?,
+        queryText: String?,
+        packageName: String?,
+        sinceSeq: Long?,
+        timeoutMs: Long
+    ): JSONObject {
+        return AppBehaviorEventBus.waitForEvent(
+            category = category,
+            queryText = queryText,
+            packageName = packageName,
+            sinceSeq = sinceSeq ?: AppBehaviorEventBus.currentSeq(),
+            timeoutMs = timeoutMs
+        )
     }
 
     override suspend fun handleGetStatusSnapshot(): JSONObject {
@@ -942,6 +1118,10 @@ class BridgeCoordinator(
             put("last_recording_name", latestRec?.name ?: "")
             put("last_recording_size_bytes", latestRec?.length() ?: 0L)
             put("active_sessions", embeddedServer.inboundSessions.value.size)
+            put("active_app_package", AppBehaviorEventBus.activePackageName)
+            put("active_window_class", AppBehaviorEventBus.activeWindowClass)
+            put("latest_event_seq", AppBehaviorEventBus.currentSeq())
+            put("custom_event_broadcast_action", ACTION_CUSTOM_APP_EVENT)
         }
     }
 
@@ -970,11 +1150,118 @@ class BridgeCoordinator(
         query: String?,
         viewId: String?,
         exact: Boolean,
-        timeoutMs: Long
+        timeoutMs: Long,
+        includeDiff: Boolean
     ): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        return acc.tapByText(query, viewId, exact, timeoutMs)
+        return withActionDiff(includeDiff = includeDiff) {
+            acc.tapByText(query, viewId, exact, timeoutMs)
+        }
+    }
+
+    override suspend fun handleTapNode(
+        nodeId: String?,
+        query: String?,
+        viewId: String?,
+        hint: String?,
+        className: String?,
+        exact: Boolean,
+        nth: Int,
+        timeoutMs: Long,
+        includeDiff: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return withActionDiff(includeDiff = includeDiff) {
+            acc.tapElement(nodeId, query, viewId, hint, className, exact, nth, timeoutMs)
+        }
+    }
+
+    override suspend fun handleDoubleTapElement(
+        nodeId: String?,
+        query: String?,
+        viewId: String?,
+        exact: Boolean,
+        nth: Int,
+        timeoutMs: Long,
+        includeDiff: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return withActionDiff(includeDiff = includeDiff) {
+            acc.doubleTapElement(nodeId, query, viewId, exact, nth, timeoutMs)
+        }
+    }
+
+    override suspend fun handleLongPressElement(
+        nodeId: String?,
+        query: String?,
+        viewId: String?,
+        exact: Boolean,
+        nth: Int,
+        durationMs: Long,
+        timeoutMs: Long,
+        includeDiff: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return withActionDiff(includeDiff = includeDiff) {
+            acc.longPressElement(nodeId, query, viewId, exact, nth, durationMs, timeoutMs)
+        }
+    }
+
+    override suspend fun handleDragAndDrop(
+        fromNodeId: String?,
+        fromQuery: String?,
+        toNodeId: String?,
+        toQuery: String?,
+        x1: Float?,
+        y1: Float?,
+        x2: Float?,
+        y2: Float?,
+        durationMs: Long,
+        normalized: Boolean,
+        includeDiff: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return withActionDiff(includeDiff = includeDiff) {
+            acc.dragAndDrop(fromNodeId, fromQuery, toNodeId, toQuery, x1, y1, x2, y2, durationMs, normalized)
+        }
+    }
+
+    override suspend fun handleTypeIntoField(
+        nodeId: String?,
+        query: String?,
+        viewId: String?,
+        hint: String?,
+        text: String,
+        clearFirst: Boolean,
+        submit: Boolean,
+        exact: Boolean,
+        timeoutMs: Long,
+        includeDiff: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return withActionDiff(includeDiff = includeDiff, settleMs = if (submit) 450L else 280L) {
+            acc.typeIntoField(nodeId, query, viewId, hint, text, clearFirst, submit, exact, timeoutMs)
+        }
+    }
+
+    override suspend fun handleScrollAction(
+        direction: String,
+        nodeId: String?,
+        distanceRatio: Float,
+        durationMs: Long,
+        includeDiff: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return withActionDiff(includeDiff = includeDiff, settleMs = 240L) {
+            acc.scrollAction(direction, nodeId, distanceRatio, durationMs)
+        }
     }
 
     override suspend fun handleWaitForElement(
@@ -988,14 +1275,145 @@ class BridgeCoordinator(
         return acc.waitForElement(query, viewId, exact, timeoutMs)
     }
 
-    override suspend fun handleScrollToText(
-        query: String,
-        direction: String,
-        maxSwipes: Int
+    override suspend fun handleWaitForIdle(quietMs: Long, timeoutMs: Long): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return acc.waitForIdle(quietMs, timeoutMs)
+    }
+
+    override suspend fun handleWaitUntilGone(
+        query: String?,
+        viewId: String?,
+        exact: Boolean,
+        timeoutMs: Long
     ): JSONObject {
         val acc = DroidBridgeAccessibilityService.instance.value
             ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
-        return acc.scrollToText(query, direction, maxSwipes)
+        return acc.waitUntilGone(query, viewId, exact, timeoutMs)
+    }
+
+    override suspend fun handleScrollToText(
+        query: String,
+        direction: String,
+        maxSwipes: Int,
+        includeDiff: Boolean
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return withActionDiff(includeDiff = includeDiff, settleMs = 220L) {
+            acc.scrollToText(query, direction, maxSwipes)
+        }
+    }
+
+    override suspend fun handleAssertElementState(
+        nodeId: String?,
+        query: String?,
+        viewId: String?,
+        hint: String?,
+        exact: Boolean,
+        expectedVisible: Boolean,
+        expectedText: String?,
+        expectedEnabled: Boolean?,
+        expectedChecked: Boolean?,
+        expectedSelected: Boolean?,
+        expectedFocused: Boolean?,
+        expectedError: String?,
+        timeoutMs: Long
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return acc.assertElementState(
+            nodeId = nodeId,
+            query = query,
+            viewId = viewId,
+            hint = hint,
+            exact = exact,
+            expectedVisible = expectedVisible,
+            expectedText = expectedText,
+            expectedEnabled = expectedEnabled,
+            expectedChecked = expectedChecked,
+            expectedSelected = expectedSelected,
+            expectedFocused = expectedFocused,
+            expectedError = expectedError,
+            timeoutMs = timeoutMs
+        )
+    }
+
+    override suspend fun handleOpenDeepLink(
+        uri: String,
+        packageName: String?,
+        includeDiff: Boolean
+    ): JSONObject {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) return JSONObject().put("ok", false).put("error", "uri is required")
+        return withActionDiff(includeDiff = includeDiff, settleMs = 600L) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (!packageName.isNullOrBlank()) setPackage(packageName)
+            }
+            val startedOk = runCatching { context.startActivity(intent); true }.getOrElse { false }
+            if (startedOk) {
+                JSONObject().put("ok", true).put("uri", trimmed).put("package_name", packageName.orEmpty())
+            } else {
+                JSONObject().put("ok", false).put("error", "No activity found to handle deep link '$trimmed'")
+            }
+        }
+    }
+
+    override suspend fun handleSendAppBroadcast(
+        action: String,
+        packageName: String?,
+        extras: JSONObject?
+    ): JSONObject {
+        val trimmed = action.trim()
+        if (trimmed.isEmpty()) return JSONObject().put("ok", false).put("error", "action is required")
+        val intent = Intent(trimmed).apply {
+            if (!packageName.isNullOrBlank()) setPackage(packageName)
+            extras?.keys()?.forEach { key ->
+                when (val v = extras.opt(key)) {
+                    is Boolean -> putExtra(key, v)
+                    is Int -> putExtra(key, v)
+                    is Long -> putExtra(key, v)
+                    is Double -> putExtra(key, v)
+                    is String -> putExtra(key, v)
+                    else -> if (v != null && v != JSONObject.NULL) putExtra(key, v.toString())
+                }
+            }
+        }
+        val sent = runCatching { context.sendBroadcast(intent); true }.getOrElse { false }
+        return JSONObject().apply {
+            put("ok", sent)
+            put("action", trimmed)
+            if (!packageName.isNullOrBlank()) put("package_name", packageName)
+        }
+    }
+
+    override suspend fun handleIngestCustomAppEvent(payload: JSONObject, source: String): JSONObject {
+        val eventName = payload.optString("event_name").ifBlank { payload.optString("name", "custom_event") }
+        val pkg = payload.optString("package_name").ifBlank { AppBehaviorEventBus.activePackageName }
+        val screen = payload.optString("screen", "")
+        val summary = payload.optString("summary").ifBlank {
+            payload.optString("message").ifBlank { "$eventName ($source)" }
+        }
+        val details = JSONObject().apply {
+            put("event_name", eventName)
+            put("source", source)
+            if (screen.isNotBlank()) put("screen", screen)
+            payload.optString("correlation_id").takeIf { it.isNotBlank() }?.let { put("correlation_id", it) }
+            payload.optJSONObject("state")?.let { put("state", it) }
+            payload.optJSONObject("data")?.let { put("data", it) }
+        }
+        val recorded = AppBehaviorEventBus.record(
+            category = "custom_app_event",
+            packageName = pkg,
+            className = screen,
+            summary = summary.take(240),
+            details = details
+        )
+        return JSONObject().apply {
+            put("ok", true)
+            put("seq", recorded?.seq ?: AppBehaviorEventBus.currentSeq())
+        }
     }
 
     suspend fun runInspectorTool(toolName: String, argumentsJson: String): String {
@@ -1033,6 +1451,13 @@ class BridgeCoordinator(
             put("process", event.processName)
             put("trace", event.message)
         }
+        AppBehaviorEventBus.record(
+            category = "crash",
+            packageName = event.processName,
+            className = event.tag,
+            summary = "Crash in ${event.processName}: ${event.message.take(180)}",
+            details = payload
+        )
         broadcastBoth(ProtocolTypes.CRASH_REPORT, payload)
     }
 
@@ -1055,5 +1480,9 @@ class BridgeCoordinator(
         if (outboundClient.connectionState.value == OutboundConnectionState.CONNECTED) {
             outboundClient.sendEnvelope(type, null, payload)
         }
+    }
+
+    companion object {
+        const val ACTION_CUSTOM_APP_EVENT = "com.droidbridge.ACTION_APP_EVENT"
     }
 }

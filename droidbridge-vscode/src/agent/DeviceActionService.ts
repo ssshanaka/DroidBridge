@@ -6,7 +6,14 @@ import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import { AdbManager } from '../adb/AdbManager';
 import { BridgeClient } from '../bridge/BridgeClient';
-import { AgentActivityItem, AgentReticleEvent, DeviceOrientationMode } from '../types';
+import {
+  AgentActivityItem,
+  AgentReticleEvent,
+  DeviceOrientationMode,
+  QaScenarioReport,
+  QaScenarioRequest
+} from '../types';
+import { executeQaScenario } from './QaScenarioRunner';
 
 const execAsync = promisify(exec);
 
@@ -127,12 +134,429 @@ export class DeviceActionService implements vscode.Disposable {
     });
   }
 
-  async inspectUiTree(maxNodes = 140): Promise<Record<string, unknown>> {
-    return this.runTracked('inspect_ui', 'Inspected active Accessibility UI tree', async () => {
-      const res = await this.bridge.sendCommand('inspect_ui_tree', { max_nodes: maxNodes });
+  async inspectUiTree(
+    maxNodes = 180,
+    includeAllWindows = true,
+    includeNonInteractive = false
+  ): Promise<Record<string, unknown>> {
+    return this.runTracked('inspect_ui', 'Inspected multi-window Accessibility UI tree', async () => {
+      const res = await this.bridge.sendCommand('inspect_ui_tree', {
+        max_nodes: maxNodes,
+        include_all_windows: includeAllWindows,
+        include_non_interactive: includeNonInteractive
+      });
       return {
         result: res,
-        doneSummary: `Captured ${res.node_count ?? 0} UI nodes (${res.package_name ?? 'unknown'})`
+        doneSummary: `Captured ${res.node_count ?? 0} nodes across ${res.window_count ?? 1} win (${res.package_name ?? 'unknown'})`
+      };
+    });
+  }
+
+  async auditUiLayout(includeAllWindows = true): Promise<Record<string, unknown>> {
+    return this.runTracked('audit_ui_layout', 'Auditing UI placements & layout health', async () => {
+      const res = await this.bridge.sendCommand('audit_ui_layout', {
+        include_all_windows: includeAllWindows
+      });
+      return {
+        result: res,
+        doneSummary: `Layout score ${res.score ?? '?'}/100 • ${res.issue_count ?? 0} issue(s)`
+      };
+    });
+  }
+
+  async getAppState(): Promise<Record<string, unknown>> {
+    return this.runTracked('get_app_state', 'Checked foreground app & window state', async () => {
+      const res = await this.bridge.sendCommand('get_app_state', {});
+      const pkg = String(res.package_name ?? 'unknown');
+      const ime = res.ime_visible ? ' • IME open' : '';
+      return {
+        result: res,
+        doneSummary: `${pkg} (${res.window_count ?? 0} win${ime})`
+      };
+    });
+  }
+
+  async getAppEvents(
+    sinceSeq = 0,
+    category?: string,
+    packageName?: string,
+    limit = 50
+  ): Promise<Record<string, unknown>> {
+    return this.runTracked('get_app_events', 'Fetched live app behavior events', async () => {
+      const res = await this.bridge.sendCommand('get_app_events', {
+        since_seq: sinceSeq,
+        category: category ?? '',
+        package_name: packageName ?? '',
+        limit
+      });
+      return {
+        result: res,
+        doneSummary: `${res.count ?? 0} app events (latest seq #${res.latest_seq ?? 0})`
+      };
+    });
+  }
+
+  async waitForAppEvent(options: {
+    category?: string;
+    query?: string;
+    packageName?: string;
+    sinceSeq?: number;
+    timeoutMs?: number;
+  }): Promise<Record<string, unknown>> {
+    const timeoutMs = options.timeoutMs ?? 5000;
+    const desc = options.category || options.query || 'any event';
+    return this.runTracked('wait_for_app_event', `Wait for app event (${desc})`, async () => {
+      const payload: Record<string, unknown> = {
+        category: options.category ?? '',
+        query: options.query ?? '',
+        package_name: options.packageName ?? '',
+        timeout_ms: timeoutMs
+      };
+      if (options.sinceSeq !== undefined) {
+        payload.since_seq = options.sinceSeq;
+      }
+      const res = await this.bridge.sendCommand('wait_for_app_event', payload, timeoutMs + 5000);
+      return {
+        result: res,
+        doneSummary: res.matched
+          ? `Matched app event (${desc}) in ${res.elapsed_ms ?? 0}ms`
+          : `Timed out waiting for event (${desc})`
+      };
+    });
+  }
+
+  async tapNode(options: {
+    nodeId?: string;
+    query?: string;
+    viewId?: string;
+    hint?: string;
+    className?: string;
+    exact?: boolean;
+    nth?: number;
+    timeoutMs?: number;
+    includeDiff?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const label = options.nodeId || options.query || options.viewId || options.hint || 'node';
+    const timeoutMs = options.timeoutMs ?? 3500;
+    return this.runTracked('tap_node', `Tap ${label}`, async () => {
+      const res = await this.bridge.sendCommand(
+        'tap_node',
+        {
+          node_id: options.nodeId ?? '',
+          query: options.query ?? '',
+          view_id: options.viewId ?? '',
+          hint: options.hint ?? '',
+          class_name: options.className ?? '',
+          exact: options.exact ?? false,
+          nth: options.nth ?? 0,
+          timeout_ms: timeoutMs,
+          include_diff: options.includeDiff ?? true
+        },
+        timeoutMs + 5000
+      );
+      if (res.ok && typeof res.x === 'number' && typeof res.y === 'number') {
+        this._onReticle.fire({
+          kind: 'tap',
+          x: res.x,
+          y: res.y,
+          label: `Tap ${label}`,
+          timestamp: Date.now()
+        });
+      }
+      return {
+        result: res,
+        doneSummary: res.ok ? `Tapped ${label}` : String(res.error ?? `Tap ${label} failed`)
+      };
+    });
+  }
+
+  async doubleTapElement(options: {
+    nodeId?: string;
+    query?: string;
+    viewId?: string;
+    exact?: boolean;
+    nth?: number;
+    timeoutMs?: number;
+    includeDiff?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const label = options.nodeId || options.query || options.viewId || 'element';
+    const timeoutMs = options.timeoutMs ?? 3500;
+    return this.runTracked('double_tap_element', `Double-tap ${label}`, async () => {
+      const res = await this.bridge.sendCommand(
+        'double_tap_element',
+        {
+          node_id: options.nodeId ?? '',
+          query: options.query ?? '',
+          view_id: options.viewId ?? '',
+          exact: options.exact ?? false,
+          nth: options.nth ?? 0,
+          timeout_ms: timeoutMs,
+          include_diff: options.includeDiff ?? true
+        },
+        timeoutMs + 5000
+      );
+      return { result: res, doneSummary: res.ok ? `Double-tapped ${label}` : String(res.error ?? 'Double-tap failed') };
+    });
+  }
+
+  async longPressElement(options: {
+    nodeId?: string;
+    query?: string;
+    viewId?: string;
+    exact?: boolean;
+    nth?: number;
+    durationMs?: number;
+    timeoutMs?: number;
+    includeDiff?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const label = options.nodeId || options.query || options.viewId || 'element';
+    const timeoutMs = options.timeoutMs ?? 3500;
+    return this.runTracked('long_press_element', `Long-press ${label}`, async () => {
+      const res = await this.bridge.sendCommand(
+        'long_press_element',
+        {
+          node_id: options.nodeId ?? '',
+          query: options.query ?? '',
+          view_id: options.viewId ?? '',
+          exact: options.exact ?? false,
+          nth: options.nth ?? 0,
+          duration_ms: options.durationMs ?? 700,
+          timeout_ms: timeoutMs,
+          include_diff: options.includeDiff ?? true
+        },
+        timeoutMs + 5000
+      );
+      return { result: res, doneSummary: res.ok ? `Long-pressed ${label}` : String(res.error ?? 'Long-press failed') };
+    });
+  }
+
+  async dragAndDrop(options: {
+    fromNodeId?: string;
+    fromQuery?: string;
+    toNodeId?: string;
+    toQuery?: string;
+    x1?: number;
+    y1?: number;
+    x2?: number;
+    y2?: number;
+    durationMs?: number;
+    normalized?: boolean;
+    includeDiff?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.runTracked('drag_and_drop', 'Drag and drop gesture', async () => {
+      const payload: Record<string, unknown> = {
+        from_node_id: options.fromNodeId ?? '',
+        from_query: options.fromQuery ?? '',
+        to_node_id: options.toNodeId ?? '',
+        to_query: options.toQuery ?? '',
+        duration_ms: options.durationMs ?? 550,
+        normalized: options.normalized ?? true,
+        include_diff: options.includeDiff ?? true
+      };
+      if (options.x1 !== undefined) payload.x1 = options.x1;
+      if (options.y1 !== undefined) payload.y1 = options.y1;
+      if (options.x2 !== undefined) payload.x2 = options.x2;
+      if (options.y2 !== undefined) payload.y2 = options.y2;
+      const res = await this.bridge.sendCommand('drag_and_drop', payload);
+      return { result: res, doneSummary: res.ok ? 'Drag and drop completed' : String(res.error ?? 'Drag failed') };
+    });
+  }
+
+  async typeIntoField(options: {
+    nodeId?: string;
+    query?: string;
+    viewId?: string;
+    hint?: string;
+    text: string;
+    clearFirst?: boolean;
+    submit?: boolean;
+    exact?: boolean;
+    timeoutMs?: number;
+    includeDiff?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const label = options.nodeId || options.hint || options.query || options.viewId || 'field';
+    const timeoutMs = options.timeoutMs ?? 3500;
+    return this.runTracked('type_into_field', `Type into "${label}"`, async () => {
+      const res = await this.bridge.sendCommand(
+        'type_into_field',
+        {
+          node_id: options.nodeId ?? '',
+          query: options.query ?? '',
+          view_id: options.viewId ?? '',
+          hint: options.hint ?? '',
+          text: options.text,
+          clear_first: options.clearFirst ?? true,
+          submit: options.submit ?? false,
+          exact: options.exact ?? false,
+          timeout_ms: timeoutMs,
+          include_diff: options.includeDiff ?? true
+        },
+        timeoutMs + 5000
+      );
+      this._onReticle.fire({
+        kind: 'text',
+        label: `Type into ${label}`,
+        timestamp: Date.now()
+      });
+      return {
+        result: res,
+        doneSummary: res.ok ? `Typed ${options.text.length} chars into "${label}"` : String(res.error ?? 'Type failed')
+      };
+    });
+  }
+
+  async scrollAction(options: {
+    direction?: 'down' | 'up' | 'left' | 'right';
+    nodeId?: string;
+    distanceRatio?: number;
+    durationMs?: number;
+    includeDiff?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const direction = options.direction ?? 'down';
+    return this.runTracked('scroll_action', `Scroll ${direction}`, async () => {
+      const res = await this.bridge.sendCommand('scroll_action', {
+        direction,
+        node_id: options.nodeId ?? '',
+        distance_ratio: options.distanceRatio ?? 0.52,
+        duration_ms: options.durationMs ?? 320,
+        include_diff: options.includeDiff ?? true
+      });
+      return {
+        result: res,
+        doneSummary: res.reached_end
+          ? `Scrolled ${direction} (reached end)`
+          : `Scrolled ${direction} (+${res.newly_visible_count ?? 0} new items)`
+      };
+    });
+  }
+
+  async waitForIdle(quietMs = 450, timeoutMs = 5000): Promise<Record<string, unknown>> {
+    return this.runTracked('wait_for_idle', `Wait for UI idle (${quietMs}ms)`, async () => {
+      const res = await this.bridge.sendCommand(
+        'wait_for_idle',
+        { quiet_ms: quietMs, timeout_ms: timeoutMs },
+        timeoutMs + 5000
+      );
+      return {
+        result: res,
+        doneSummary: res.idle ? `UI settled in ${res.elapsed_ms ?? 0}ms` : 'UI idle wait timed out'
+      };
+    });
+  }
+
+  async waitUntilGone(
+    query?: string,
+    viewId?: string,
+    exact = false,
+    timeoutMs = 5000
+  ): Promise<Record<string, unknown>> {
+    const label = query || viewId || 'element';
+    return this.runTracked('wait_until_gone', `Wait until "${label}" gone`, async () => {
+      const res = await this.bridge.sendCommand(
+        'wait_until_gone',
+        { query: query ?? '', view_id: viewId ?? '', exact, timeout_ms: timeoutMs },
+        timeoutMs + 5000
+      );
+      return {
+        result: res,
+        doneSummary: res.gone ? `"${label}" disappeared in ${res.elapsed_ms ?? 0}ms` : `"${label}" still visible`
+      };
+    });
+  }
+
+  async assertElementState(options: {
+    nodeId?: string;
+    query?: string;
+    viewId?: string;
+    hint?: string;
+    exact?: boolean;
+    expectedVisible?: boolean;
+    expectedText?: string;
+    expectedEnabled?: boolean;
+    expectedChecked?: boolean;
+    expectedSelected?: boolean;
+    expectedFocused?: boolean;
+    expectedError?: string;
+    timeoutMs?: number;
+  }): Promise<Record<string, unknown>> {
+    const label = options.nodeId || options.query || options.viewId || options.hint || 'element';
+    const timeoutMs = options.timeoutMs ?? 3500;
+    return this.runTracked('assert_element_state', `Assert state of "${label}"`, async () => {
+      const payload: Record<string, unknown> = {
+        node_id: options.nodeId ?? '',
+        query: options.query ?? '',
+        view_id: options.viewId ?? '',
+        hint: options.hint ?? '',
+        exact: options.exact ?? false,
+        expected_visible: options.expectedVisible ?? true,
+        timeout_ms: timeoutMs
+      };
+      if (options.expectedText !== undefined) payload.expected_text = options.expectedText;
+      if (options.expectedEnabled !== undefined) payload.expected_enabled = options.expectedEnabled;
+      if (options.expectedChecked !== undefined) payload.expected_checked = options.expectedChecked;
+      if (options.expectedSelected !== undefined) payload.expected_selected = options.expectedSelected;
+      if (options.expectedFocused !== undefined) payload.expected_focused = options.expectedFocused;
+      if (options.expectedError !== undefined) payload.expected_error = options.expectedError;
+
+      const res = await this.bridge.sendCommand('assert_element_state', payload, timeoutMs + 5000);
+      return {
+        result: res,
+        doneSummary: res.passed ? `PASS: state of "${label}" verified` : `FAIL: ${String(res.error ?? label)}`
+      };
+    });
+  }
+
+  async openDeepLink(uri: string, packageName?: string): Promise<Record<string, unknown>> {
+    return this.runTracked('open_deep_link', `Open deep link ${uri}`, async () => {
+      const res = await this.bridge.sendCommand('open_deep_link', {
+        uri,
+        package_name: packageName ?? ''
+      });
+      return {
+        result: res,
+        doneSummary: res.ok ? `Opened ${uri}` : String(res.error ?? `Failed to open ${uri}`)
+      };
+    });
+  }
+
+  async sendAppBroadcast(
+    action: string,
+    packageName?: string,
+    extras?: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    return this.runTracked('send_app_broadcast', `Broadcast ${action}`, async () => {
+      const res = await this.bridge.sendCommand('send_app_broadcast', {
+        action,
+        package_name: packageName ?? '',
+        extras: extras ?? {}
+      });
+      return {
+        result: res,
+        doneSummary: res.ok ? `Sent broadcast ${action}` : String(res.error ?? 'Broadcast failed')
+      };
+    });
+  }
+
+  async runQaScenario(request: QaScenarioRequest): Promise<{
+    report: QaScenarioReport;
+    failureScreenshotBase64?: string;
+  }> {
+    const scenarioTitle = request.name || 'QA Scenario';
+    return this.runTracked<{
+      report: QaScenarioReport;
+      failureScreenshotBase64?: string;
+    }>('run_qa_scenario', `Running QA scenario "${scenarioTitle}" (${request.steps.length} steps)`, async () => {
+      const deviceName = this.bridge.connection?.name ?? 'Android Device';
+      const execOut = await executeQaScenario(this, deviceName, request, (stepIdx, total, label) => {
+        this.recordActivity('run_qa_scenario', `[${stepIdx}/${total}] ${scenarioTitle}: ${label}`, 'running');
+      });
+      const r = execOut.report;
+      return {
+        result: execOut,
+        doneSummary: r.passed
+          ? `QA PASS: ${r.scenario_name} (${r.passed_steps}/${r.total_steps} in ${r.duration_ms}ms)`
+          : `QA FAIL: ${r.scenario_name} (${r.passed_steps}/${r.total_steps} passed, ${r.failed_steps} failed)`,
+        artifactPath: r.report_path
       };
     });
   }

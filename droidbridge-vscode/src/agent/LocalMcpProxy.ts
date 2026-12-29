@@ -7,6 +7,8 @@ export class LocalMcpProxy implements vscode.Disposable {
   private server: http.Server | undefined;
   private boundPort = 8776;
   private providerDisposable: vscode.Disposable | undefined;
+  private appEventSub: vscode.Disposable | undefined;
+  private readonly sseClients = new Set<http.ServerResponse>();
 
   constructor(
     private readonly actions: DeviceActionService,
@@ -40,7 +42,43 @@ export class LocalMcpProxy implements vscode.Disposable {
               ok: true,
               service: 'droidbridge-vscode-mcp-proxy',
               deviceConnected: this.bridge.isConnected,
-              device: this.bridge.connection?.name ?? null
+              device: this.bridge.connection?.name ?? null,
+              sseClients: this.sseClients.size,
+              bufferedEvents: this.bridge.appEvents.length
+            })
+          );
+          return;
+        }
+
+        if (req.method === 'GET' && req.url === '/mcp/sse') {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            Connection: 'keep-alive',
+            'Access-Control-Allow-Origin': '*'
+          });
+          res.write(`event: endpoint\ndata: /mcp\n\n`);
+          this.sseClients.add(res);
+          req.on('close', () => {
+            this.sseClients.delete(res);
+          });
+          return;
+        }
+
+        if (req.method === 'GET' && req.url?.startsWith('/api/events')) {
+          const parsedUrl = new URL(req.url, `http://127.0.0.1:${this.boundPort}`);
+          const sinceSeq = Number(parsedUrl.searchParams.get('since_seq') ?? '0') || 0;
+          const category = parsedUrl.searchParams.get('category') ?? '';
+          const filtered = this.bridge.appEvents.filter(
+            (e) => e.seq > sinceSeq && (!category || e.category.toLowerCase() === category.toLowerCase())
+          );
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              count: filtered.length,
+              latest_seq: this.bridge.appEvents[this.bridge.appEvents.length - 1]?.seq ?? 0,
+              events: filtered
             })
           );
           return;
@@ -94,6 +132,20 @@ export class LocalMcpProxy implements vscode.Disposable {
       });
 
       this.server = server;
+      this.appEventSub = this.bridge.onAppEvent((evt) => {
+        const payload = JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'notifications/droidbridge/app_event',
+          params: evt
+        });
+        for (const client of this.sseClients) {
+          try {
+            client.write(`event: app_event\ndata: ${payload}\n\n`);
+          } catch {
+            this.sseClients.delete(client);
+          }
+        }
+      });
     });
   }
 
@@ -245,6 +297,30 @@ export class LocalMcpProxy implements vscode.Disposable {
         return JSON.stringify({ jsonrpc: '2.0', id, result: { content, isError: !res.passed } });
       }
 
+      if (name === 'droidbridge_run_qa_scenario') {
+        const execOut = await this.actions.runQaScenario({
+          name: String(args.name ?? 'QA Scenario'),
+          stop_on_failure: typeof args.stop_on_failure === 'boolean' ? args.stop_on_failure : true,
+          default_timeout_ms: typeof args.default_timeout_ms === 'number' ? args.default_timeout_ms : 5000,
+          capture_failure_bundle:
+            typeof args.capture_failure_bundle === 'boolean' ? args.capture_failure_bundle : true,
+          steps: Array.isArray(args.steps)
+            ? (args.steps as Array<{
+                label?: string;
+                action: string;
+                params?: Record<string, unknown>;
+                continue_on_failure?: boolean;
+              }>)
+            : []
+        });
+        const content: Array<Record<string, unknown>> = [];
+        if (execOut.failureScreenshotBase64) {
+          content.push({ type: 'image', data: execOut.failureScreenshotBase64, mimeType: 'image/jpeg' });
+        }
+        content.push({ type: 'text', text: JSON.stringify(execOut.report, null, 2) });
+        return JSON.stringify({ jsonrpc: '2.0', id, result: { content, isError: !execOut.report.passed } });
+      }
+
       if (name === 'droidbridge_record_screen' || name === 'antigravity_record_screen') {
         const res = await this.actions.recordScreen(
           args.action === 'stop' ? 'stop' : 'start',
@@ -292,7 +368,30 @@ export class LocalMcpProxy implements vscode.Disposable {
       case 'droidbridge_device_status':
         return this.actions.getDeviceStatus();
       case 'droidbridge_inspect_ui':
-        return this.actions.inspectUiTree(Number(args.max_nodes ?? 140));
+        return this.actions.inspectUiTree(
+          Number(args.max_nodes ?? 180),
+          args.include_all_windows !== false,
+          Boolean(args.include_non_interactive)
+        );
+      case 'droidbridge_audit_ui_layout':
+        return this.actions.auditUiLayout(args.include_all_windows !== false);
+      case 'droidbridge_get_app_state':
+        return this.actions.getAppState();
+      case 'droidbridge_get_app_events':
+        return this.actions.getAppEvents(
+          Number(args.since_seq ?? 0),
+          typeof args.category === 'string' ? args.category : undefined,
+          typeof args.package_name === 'string' ? args.package_name : undefined,
+          Number(args.limit ?? 50)
+        );
+      case 'droidbridge_wait_for_app_event':
+        return this.actions.waitForAppEvent({
+          category: typeof args.category === 'string' ? args.category : undefined,
+          query: typeof args.query === 'string' ? args.query : undefined,
+          packageName: typeof args.package_name === 'string' ? args.package_name : undefined,
+          sinceSeq: typeof args.since_seq === 'number' ? args.since_seq : undefined,
+          timeoutMs: Number(args.timeout_ms ?? 5000)
+        });
       case 'droidbridge_tap_text':
         return this.actions.tapByText(
           typeof args.query === 'string' ? args.query : undefined,
@@ -300,8 +399,80 @@ export class LocalMcpProxy implements vscode.Disposable {
           Boolean(args.exact),
           Number(args.timeout_ms ?? 3500)
         );
+      case 'droidbridge_tap_node':
+        return this.actions.tapNode({
+          nodeId: typeof args.node_id === 'string' ? args.node_id : undefined,
+          query: typeof args.query === 'string' ? args.query : undefined,
+          viewId: typeof args.view_id === 'string' ? args.view_id : undefined,
+          hint: typeof args.hint === 'string' ? args.hint : undefined,
+          className: typeof args.class_name === 'string' ? args.class_name : undefined,
+          exact: Boolean(args.exact),
+          nth: Number(args.nth ?? 0),
+          timeoutMs: Number(args.timeout_ms ?? 3500),
+          includeDiff: args.include_diff !== false
+        });
+      case 'droidbridge_double_tap_element':
+        return this.actions.doubleTapElement({
+          nodeId: typeof args.node_id === 'string' ? args.node_id : undefined,
+          query: typeof args.query === 'string' ? args.query : undefined,
+          viewId: typeof args.view_id === 'string' ? args.view_id : undefined,
+          exact: Boolean(args.exact),
+          nth: Number(args.nth ?? 0),
+          timeoutMs: Number(args.timeout_ms ?? 3500)
+        });
+      case 'droidbridge_long_press_element':
+        return this.actions.longPressElement({
+          nodeId: typeof args.node_id === 'string' ? args.node_id : undefined,
+          query: typeof args.query === 'string' ? args.query : undefined,
+          viewId: typeof args.view_id === 'string' ? args.view_id : undefined,
+          exact: Boolean(args.exact),
+          nth: Number(args.nth ?? 0),
+          durationMs: Number(args.duration_ms ?? 700),
+          timeoutMs: Number(args.timeout_ms ?? 3500)
+        });
+      case 'droidbridge_drag_and_drop':
+        return this.actions.dragAndDrop({
+          fromNodeId: typeof args.from_node_id === 'string' ? args.from_node_id : undefined,
+          fromQuery: typeof args.from_query === 'string' ? args.from_query : undefined,
+          toNodeId: typeof args.to_node_id === 'string' ? args.to_node_id : undefined,
+          toQuery: typeof args.to_query === 'string' ? args.to_query : undefined,
+          x1: typeof args.x1 === 'number' ? args.x1 : undefined,
+          y1: typeof args.y1 === 'number' ? args.y1 : undefined,
+          x2: typeof args.x2 === 'number' ? args.x2 : undefined,
+          y2: typeof args.y2 === 'number' ? args.y2 : undefined,
+          durationMs: Number(args.duration_ms ?? 550),
+          normalized: args.normalized !== false
+        });
+      case 'droidbridge_type_into_field':
+        return this.actions.typeIntoField({
+          nodeId: typeof args.node_id === 'string' ? args.node_id : undefined,
+          query: typeof args.query === 'string' ? args.query : undefined,
+          viewId: typeof args.view_id === 'string' ? args.view_id : undefined,
+          hint: typeof args.hint === 'string' ? args.hint : undefined,
+          text: String(args.text ?? ''),
+          clearFirst: args.clear_first !== false,
+          submit: Boolean(args.submit),
+          exact: Boolean(args.exact),
+          timeoutMs: Number(args.timeout_ms ?? 3500)
+        });
+      case 'droidbridge_scroll_action':
+        return this.actions.scrollAction({
+          direction: (args.direction as 'down' | 'up' | 'left' | 'right') ?? 'down',
+          nodeId: typeof args.node_id === 'string' ? args.node_id : undefined,
+          distanceRatio: typeof args.distance_ratio === 'number' ? args.distance_ratio : 0.52,
+          durationMs: Number(args.duration_ms ?? 320)
+        });
       case 'droidbridge_wait_for_element':
         return this.actions.waitForElement(
+          typeof args.query === 'string' ? args.query : undefined,
+          typeof args.view_id === 'string' ? args.view_id : undefined,
+          Boolean(args.exact),
+          Number(args.timeout_ms ?? 5000)
+        );
+      case 'droidbridge_wait_for_idle':
+        return this.actions.waitForIdle(Number(args.quiet_ms ?? 450), Number(args.timeout_ms ?? 5000));
+      case 'droidbridge_wait_until_gone':
+        return this.actions.waitUntilGone(
           typeof args.query === 'string' ? args.query : undefined,
           typeof args.view_id === 'string' ? args.view_id : undefined,
           Boolean(args.exact),
@@ -314,11 +485,38 @@ export class LocalMcpProxy implements vscode.Disposable {
           Boolean(args.exact),
           Number(args.timeout_ms ?? 3000)
         );
+      case 'droidbridge_assert_element_state':
+        return this.actions.assertElementState({
+          nodeId: typeof args.node_id === 'string' ? args.node_id : undefined,
+          query: typeof args.query === 'string' ? args.query : undefined,
+          viewId: typeof args.view_id === 'string' ? args.view_id : undefined,
+          hint: typeof args.hint === 'string' ? args.hint : undefined,
+          exact: Boolean(args.exact),
+          expectedVisible: args.expected_visible !== false,
+          expectedText: typeof args.expected_text === 'string' ? args.expected_text : undefined,
+          expectedEnabled: typeof args.expected_enabled === 'boolean' ? args.expected_enabled : undefined,
+          expectedChecked: typeof args.expected_checked === 'boolean' ? args.expected_checked : undefined,
+          expectedSelected: typeof args.expected_selected === 'boolean' ? args.expected_selected : undefined,
+          expectedFocused: typeof args.expected_focused === 'boolean' ? args.expected_focused : undefined,
+          expectedError: typeof args.expected_error === 'string' ? args.expected_error : undefined,
+          timeoutMs: Number(args.timeout_ms ?? 3500)
+        });
       case 'droidbridge_scroll_to_text':
         return this.actions.scrollToText(
           String(args.query ?? ''),
           (args.direction as 'down' | 'up' | 'left' | 'right') ?? 'down',
           Number(args.max_swipes ?? 6)
+        );
+      case 'droidbridge_open_deep_link':
+        return this.actions.openDeepLink(
+          String(args.uri ?? ''),
+          typeof args.package_name === 'string' ? args.package_name : undefined
+        );
+      case 'droidbridge_send_app_broadcast':
+        return this.actions.sendAppBroadcast(
+          String(args.action ?? ''),
+          typeof args.package_name === 'string' ? args.package_name : undefined,
+          args.extras && typeof args.extras === 'object' ? (args.extras as Record<string, unknown>) : undefined
         );
       case 'droidbridge_clipboard':
         return this.actions.clipboard(
@@ -411,8 +609,244 @@ export class LocalMcpProxy implements vscode.Disposable {
       },
       {
         name: 'droidbridge_inspect_ui',
-        description: 'Inspect the active Android Accessibility UI tree with text, view IDs, flags, and normalized 0..1 tap coordinates.',
-        inputSchema: { type: 'object', properties: { max_nodes: { type: 'integer' } } }
+        description: 'Inspect the live multi-window Android Accessibility UI tree with stable node_ids, dp bounds, placement metrics, IME state, and semantic flags.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            max_nodes: { type: 'integer' },
+            include_all_windows: { type: 'boolean' },
+            include_non_interactive: { type: 'boolean' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_audit_ui_layout',
+        description: 'Audit live UI placements for overlapping interactive controls, off-screen clipping, undersized (<48dp) touch targets, and missing accessibility labels.',
+        inputSchema: { type: 'object', properties: { include_all_windows: { type: 'boolean' } } }
+      },
+      {
+        name: 'droidbridge_get_app_state',
+        description: 'Return foreground package, active window class, window stack, IME keyboard visibility/height, recent toasts, recent custom app hook events, and crash count.',
+        inputSchema: { type: 'object', properties: {} }
+      },
+      {
+        name: 'droidbridge_get_app_events',
+        description: 'Retrieve sequenced real-time app behavior events (screen_changed, toast, dialog_opened, view_clicked, scrolled, text_changed, custom_app_event, crash) since a cursor seq.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            since_seq: { type: 'integer' },
+            category: { type: 'string' },
+            package_name: { type: 'string' },
+            limit: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_wait_for_app_event',
+        description: 'Wait for a matching real-time app behavior event (screen transition, toast, dialog, or custom app broadcast).',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            category: { type: 'string' },
+            query: { type: 'string' },
+            package_name: { type: 'string' },
+            since_seq: { type: 'integer' },
+            timeout_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_tap_node',
+        description: 'Tap a UI element by snapshot node_id (e.g. "n12") or selector (query, view_id, hint, class_name, nth) and return automatic state_diff.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            node_id: { type: 'string' },
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            hint: { type: 'string' },
+            class_name: { type: 'string' },
+            exact: { type: 'boolean' },
+            nth: { type: 'integer' },
+            timeout_ms: { type: 'integer' },
+            include_diff: { type: 'boolean' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_double_tap_element',
+        description: 'Double-tap a UI element by node_id or selector and return automatic state_diff.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            node_id: { type: 'string' },
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            exact: { type: 'boolean' },
+            nth: { type: 'integer' },
+            timeout_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_long_press_element',
+        description: 'Long-press a UI element by node_id or selector and return automatic state_diff.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            node_id: { type: 'string' },
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            exact: { type: 'boolean' },
+            nth: { type: 'integer' },
+            duration_ms: { type: 'integer' },
+            timeout_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_drag_and_drop',
+        description: 'Drag from a source element/coordinates to a destination element/coordinates and return automatic state_diff.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            from_node_id: { type: 'string' },
+            from_query: { type: 'string' },
+            to_node_id: { type: 'string' },
+            to_query: { type: 'string' },
+            x1: { type: 'number' },
+            y1: { type: 'number' },
+            x2: { type: 'number' },
+            y2: { type: 'number' },
+            duration_ms: { type: 'integer' },
+            normalized: { type: 'boolean' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_type_into_field',
+        description: 'Locate an editable field by node_id/query/view_id/hint, focus it, optionally clear existing text, type new text, optionally submit, and return state_diff.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            node_id: { type: 'string' },
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            hint: { type: 'string' },
+            text: { type: 'string' },
+            clear_first: { type: 'boolean' },
+            submit: { type: 'boolean' },
+            exact: { type: 'boolean' },
+            timeout_ms: { type: 'integer' }
+          },
+          required: ['text']
+        }
+      },
+      {
+        name: 'droidbridge_scroll_action',
+        description: 'Scroll a specific container node_id or screen direction (down, up, left, right), reporting reached_end and state_diff.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            direction: { type: 'string', enum: ['down', 'up', 'left', 'right'] },
+            node_id: { type: 'string' },
+            distance_ratio: { type: 'number' },
+            duration_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_wait_for_idle',
+        description: 'Wait until UI animations and content mutations settle for a quiet period.',
+        inputSchema: {
+          type: 'object',
+          properties: { quiet_ms: { type: 'integer' }, timeout_ms: { type: 'integer' } }
+        }
+      },
+      {
+        name: 'droidbridge_wait_until_gone',
+        description: 'Wait until a loading spinner, dialog, or element disappears from screen.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            exact: { type: 'boolean' },
+            timeout_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_assert_element_state',
+        description: 'Assert an element visibility, text, enabled, checked, selected, focused, or error_text state.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            node_id: { type: 'string' },
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            hint: { type: 'string' },
+            exact: { type: 'boolean' },
+            expected_visible: { type: 'boolean' },
+            expected_text: { type: 'string' },
+            expected_enabled: { type: 'boolean' },
+            expected_checked: { type: 'boolean' },
+            expected_selected: { type: 'boolean' },
+            expected_focused: { type: 'boolean' },
+            expected_error: { type: 'string' },
+            timeout_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_open_deep_link',
+        description: 'Open an Android deep link URI (ACTION_VIEW), optionally targeting a package, and return state_diff.',
+        inputSchema: {
+          type: 'object',
+          properties: { uri: { type: 'string' }, package_name: { type: 'string' } },
+          required: ['uri']
+        }
+      },
+      {
+        name: 'droidbridge_send_app_broadcast',
+        description: 'Send a custom Android Intent broadcast with JSON extras to a target app under test.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string' },
+            package_name: { type: 'string' },
+            extras: { type: 'object' }
+          },
+          required: ['action']
+        }
+      },
+      {
+        name: 'droidbridge_run_qa_scenario',
+        description: 'Execute a declarative multi-step QA scenario with assertions, layout audits, automatic failure bundles, and saved JSON report.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            stop_on_failure: { type: 'boolean' },
+            default_timeout_ms: { type: 'integer' },
+            capture_failure_bundle: { type: 'boolean' },
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string' },
+                  action: { type: 'string' },
+                  params: { type: 'object' },
+                  continue_on_failure: { type: 'boolean' }
+                },
+                required: ['action']
+              }
+            }
+          },
+          required: ['name', 'steps']
+        }
       },
       {
         name: 'droidbridge_tap_text',
@@ -649,6 +1083,16 @@ export class LocalMcpProxy implements vscode.Disposable {
   }
 
   stop(): void {
+    this.appEventSub?.dispose();
+    this.appEventSub = undefined;
+    for (const client of this.sseClients) {
+      try {
+        client.end();
+      } catch {
+        // ignore
+      }
+    }
+    this.sseClients.clear();
     this.providerDisposable?.dispose();
     this.providerDisposable = undefined;
     if (this.server) {

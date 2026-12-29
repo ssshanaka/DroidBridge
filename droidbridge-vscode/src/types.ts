@@ -101,6 +101,58 @@ export interface AgentReticleEvent {
   timestamp: number;
 }
 
+export interface AppBehaviorEventItem {
+  seq: number;
+  timestamp_ms: number;
+  category: string;
+  package_name: string;
+  class_name: string;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface QaScenarioStep {
+  label?: string;
+  action: string;
+  params?: Record<string, unknown>;
+  continue_on_failure?: boolean;
+}
+
+export interface QaScenarioRequest {
+  name: string;
+  stop_on_failure?: boolean;
+  default_timeout_ms?: number;
+  capture_failure_bundle?: boolean;
+  steps: QaScenarioStep[];
+}
+
+export interface QaScenarioStepResult {
+  index: number;
+  label: string;
+  action: string;
+  passed: boolean;
+  duration_ms: number;
+  summary: string;
+  error?: string;
+  state_diff?: Record<string, unknown>;
+  output?: Record<string, unknown>;
+  failure_artifact_path?: string;
+}
+
+export interface QaScenarioReport {
+  ok: boolean;
+  scenario_name: string;
+  passed: boolean;
+  device: string;
+  started_at: string;
+  duration_ms: number;
+  total_steps: number;
+  passed_steps: number;
+  failed_steps: number;
+  report_path: string;
+  steps: QaScenarioStepResult[];
+}
+
 export interface ProtocolEnvelope<T = Record<string, unknown>> {
   type: string;
   request_id?: string;
