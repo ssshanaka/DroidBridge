@@ -115,6 +115,36 @@
         "command": "droidbridge.copyMcpConfig",
         "title": "DroidBridge: Copy AI Agent MCP Configuration",
         "icon": "$(copy)"
+      },
+      {
+        "command": "droidbridge.switchDevice",
+        "title": "DroidBridge: Switch Active Android Device",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "droidbridge.grantPermissionsAdb",
+        "title": "DroidBridge: One-Click ADB Permissions (Accessibility + READ_LOGS)",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "droidbridge.rotateDevice",
+        "title": "DroidBridge: Rotate Device Orientation (Portrait / Landscape / Auto)",
+        "icon": "$(screen-full)"
+      },
+      {
+        "command": "droidbridge.pushClipboard",
+        "title": "DroidBridge: Send Desktop Clipboard to Phone",
+        "icon": "$(clippy)"
+      },
+      {
+        "command": "droidbridge.pullClipboard",
+        "title": "DroidBridge: Copy Phone Clipboard to Desktop",
+        "icon": "$(clippy)"
+      },
+      {
+        "command": "droidbridge.captureDebugBundle",
+        "title": "DroidBridge: Capture One-Call Failure & Debug Bundle",
+        "icon": "$(bug)"
       }
     ],
     "menus": {
@@ -137,7 +167,12 @@
         "droidbridge.autoConnectUsb": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically configure adb reverse and connect when a USB debugging Android device is plugged in."
+          "description": "Automatically configure adb forward/reverse and connect when a USB debugging Android device is plugged in."
+        },
+        "droidbridge.autoReconnect": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically reconnect with exponential backoff when a USB cable is replugged or Wi-Fi briefly drops."
         },
         "droidbridge.autoLaunchCompanion": {
           "type": "boolean",
@@ -193,6 +228,127 @@
       }
     },
     "languageModelTools": [
+      {
+        "name": "droidbridge_list_devices",
+        "displayName": "DroidBridge List Connected Devices",
+        "modelDescription": "List all available USB and Wi-Fi Android devices and identify the currently active device target.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": { "type": "object", "properties": {} }
+      },
+      {
+        "name": "droidbridge_switch_device",
+        "displayName": "DroidBridge Switch Active Device",
+        "modelDescription": "Switch the active connected Android phone to another USB serial or Wi-Fi IP address.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": { "target": { "type": "string", "description": "USB serial or Wi-Fi IP address" } },
+          "required": ["target"]
+        }
+      },
+      {
+        "name": "droidbridge_tap_text",
+        "displayName": "DroidBridge Tap Element by Text",
+        "modelDescription": "Find a visible UI element on the Android phone by text, content description, or view_id and tap it automatically.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": { "type": "string", "description": "Visible text or content description substring" },
+            "view_id": { "type": "string", "description": "Optional Android resource ID" },
+            "exact": { "type": "boolean" },
+            "timeout_ms": { "type": "number" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_wait_for_element",
+        "displayName": "DroidBridge Wait For UI Element",
+        "modelDescription": "Wait until a UI element matching text or view_id appears on the Android screen.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": { "type": "string" },
+            "view_id": { "type": "string" },
+            "exact": { "type": "boolean" },
+            "timeout_ms": { "type": "number" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_assert_visible",
+        "displayName": "DroidBridge Assert Element Visible",
+        "modelDescription": "Assert that a UI element matching text or view_id is visible on screen, returning a structured pass/fail test result.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": { "type": "string" },
+            "view_id": { "type": "string" },
+            "exact": { "type": "boolean" },
+            "timeout_ms": { "type": "number" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_scroll_to_text",
+        "displayName": "DroidBridge Scroll To Text",
+        "modelDescription": "Scroll the Android screen until matching text becomes visible.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": { "type": "string" },
+            "direction": { "type": "string", "enum": ["down", "up", "left", "right"] },
+            "max_swipes": { "type": "number" }
+          },
+          "required": ["query"]
+        }
+      },
+      {
+        "name": "droidbridge_clipboard",
+        "displayName": "DroidBridge Device Clipboard",
+        "modelDescription": "Read or write plain text on the connected Android phone clipboard.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "enum": ["get", "set"] },
+            "text": { "type": "string" }
+          },
+          "required": ["action"]
+        }
+      },
+      {
+        "name": "droidbridge_debug_bundle",
+        "displayName": "DroidBridge One-Call Debug Bundle",
+        "modelDescription": "Capture a complete failure & debugging bundle in one call: screenshot, Accessibility UI tree, recent W/E Logcat, crash/ANR traces, and live perf metrics saved to .droidbridge/captures/.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "label": { "type": "string" },
+            "log_limit": { "type": "number" }
+          }
+        }
+      },
+      {
+        "name": "droidbridge_build_and_smoke_test",
+        "displayName": "DroidBridge Build, Install & Smoke Test",
+        "modelDescription": "Run Gradle build, install the APK onto the active Android device, launch the app, check for crashes, optionally assert visible text, and capture a post-launch screenshot.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "gradle_task": { "type": "string", "description": "Gradle task to build (default assembleDebug)" },
+            "apk_path": { "type": "string", "description": "Optional prebuilt APK path" },
+            "package_name": { "type": "string", "description": "Android package name to launch" },
+            "expect_text": { "type": "string", "description": "Optional text asserted visible after launch" },
+            "wait_sec": { "type": "number", "description": "Seconds to wait after launch before asserting" }
+          }
+        }
+      },
       {
         "name": "droidbridge_device_status",
         "displayName": "DroidBridge Device Status",

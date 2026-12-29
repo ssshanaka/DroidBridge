@@ -797,6 +797,25 @@ class EmbeddedBridgeServer(
             ProtocolTypes.INSPECT_UI_TREE -> dispatcher.handleInspectUiTree(
                 maxNodes = payload.optInt("max_nodes", 140)
             )
+            ProtocolTypes.GET_CLIPBOARD -> dispatcher.handleGetClipboard()
+            ProtocolTypes.SET_CLIPBOARD -> dispatcher.handleSetClipboard(payload.optString("text", ""))
+            ProtocolTypes.TAP_TEXT -> dispatcher.handleTapText(
+                query = payload.optString("query").takeIf { it.isNotBlank() },
+                viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
+                exact = payload.optBoolean("exact", false),
+                timeoutMs = payload.optLong("timeout_ms", 3500L)
+            )
+            ProtocolTypes.WAIT_FOR_ELEMENT -> dispatcher.handleWaitForElement(
+                query = payload.optString("query").takeIf { it.isNotBlank() },
+                viewId = payload.optString("view_id").takeIf { it.isNotBlank() },
+                exact = payload.optBoolean("exact", false),
+                timeoutMs = payload.optLong("timeout_ms", 5000L)
+            )
+            ProtocolTypes.SCROLL_TO_TEXT -> dispatcher.handleScrollToText(
+                query = payload.optString("query", ""),
+                direction = payload.optString("direction", "down"),
+                maxSwipes = payload.optInt("max_swipes", 6)
+            )
             else -> JSONObject().put("ok", false).put("error", "Unknown command: $type")
         }
     }

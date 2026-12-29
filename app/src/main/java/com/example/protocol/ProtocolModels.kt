@@ -133,6 +133,11 @@ object ProtocolTypes {
     const val AGENT_LOG = "agent_log"
     const val PING = "ping"
     const val INSPECT_UI_TREE = "inspect_ui_tree"
+    const val GET_CLIPBOARD = "get_clipboard"
+    const val SET_CLIPBOARD = "set_clipboard"
+    const val TAP_TEXT = "tap_text"
+    const val WAIT_FOR_ELEMENT = "wait_for_element"
+    const val SCROLL_TO_TEXT = "scroll_to_text"
 
     // App -> IDE
     const val INSTALL_STATUS = "install_status"

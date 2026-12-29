@@ -22,6 +22,8 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.util.Base64
+import android.view.Display
+import android.view.Surface
 import androidx.core.app.NotificationCompat
 import com.example.R
 import com.example.protocol.DbsfFrameHeader
@@ -79,6 +81,37 @@ class ScreenCaptureService : Service() {
     private var streamThread: HandlerThread? = null
     private var streamHandler: Handler? = null
     private val streamStopping = AtomicBoolean(false)
+
+    private var activeStreamFps: Int = 15
+    private var activeStreamQuality: Int = 65
+    private var activeStreamMaxWidth: Int = 540
+    private var activeStreamCallback: ((ByteArray) -> Unit)? = null
+    private var lastDisplayRotation: Int = Surface.ROTATION_0
+    private var displayListenerRegistered: Boolean = false
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY || !MediaProjectionHolder.isStreaming.value) return
+            val dm = getSystemService(DisplayManager::class.java)
+            val rot = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+            if (rot != lastDisplayRotation) {
+                lastDisplayRotation = rot
+                val cb = activeStreamCallback ?: return
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (MediaProjectionHolder.isStreaming.value) {
+                        startScreenStream(
+                            fps = activeStreamFps,
+                            quality = activeStreamQuality,
+                            maxWidth = activeStreamMaxWidth,
+                            onDbsfFrame = cb
+                        )
+                    }
+                }, 180L)
+            }
+        }
+    }
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -183,10 +216,29 @@ class ScreenCaptureService : Service() {
         return runCatching {
             val clampedFps = fps.coerceIn(2, 30)
             val clampedQuality = quality.coerceIn(25, 95)
+            val clampedMaxW = maxWidth.coerceIn(240, 1080)
+            activeStreamFps = clampedFps
+            activeStreamQuality = clampedQuality
+            activeStreamMaxWidth = clampedMaxW
+            activeStreamCallback = onDbsfFrame
+
+            val dm = getSystemService(DisplayManager::class.java)
+            lastDisplayRotation = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+            if (!displayListenerRegistered && dm != null) {
+                dm.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+                displayListenerRegistered = true
+            }
+
             val metrics = resources.displayMetrics
-            val rawW = metrics.widthPixels.coerceAtMost(maxWidth.coerceIn(240, 1080))
+            val isLandscape = lastDisplayRotation == Surface.ROTATION_90 || lastDisplayRotation == Surface.ROTATION_270
+            val naturalLong = maxOf(metrics.widthPixels, metrics.heightPixels)
+            val naturalShort = minOf(metrics.widthPixels, metrics.heightPixels)
+            val displayW = if (isLandscape) naturalLong else naturalShort
+            val displayH = if (isLandscape) naturalShort else naturalLong
+
+            val rawW = displayW.coerceAtMost(clampedMaxW)
             val width = (rawW and 0xFFFFFFFE.toInt()).coerceAtLeast(240)
-            val rawH = (metrics.heightPixels * (width.toFloat() / metrics.widthPixels)).toInt()
+            val rawH = (displayH * (width.toFloat() / displayW.coerceAtLeast(1))).toInt()
             val height = (rawH and 0xFFFFFFFE.toInt()).coerceAtLeast(240)
             val minIntervalMs = (1000L / clampedFps).coerceAtLeast(33L)
             val lastEmittedMs = AtomicLong(0L)
@@ -260,6 +312,10 @@ class ScreenCaptureService : Service() {
 
     fun stopScreenStream() {
         streamStopping.set(true)
+        if (displayListenerRegistered) {
+            runCatching { getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener) }
+            displayListenerRegistered = false
+        }
         runCatching { streamDisplay?.release() }
         runCatching { streamReader?.setOnImageAvailableListener(null, null) }
         runCatching { streamReader?.close() }

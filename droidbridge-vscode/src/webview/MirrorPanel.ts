@@ -1,7 +1,13 @@
 import * as vscode from 'vscode';
 import { DeviceActionService } from '../agent/DeviceActionService';
 import { BridgeClient, DbsfFrame } from '../bridge/BridgeClient';
-import { ActiveDeviceConnection, AgentReticleEvent } from '../types';
+import { ActiveDeviceConnection, AgentReticleEvent, DeviceOrientationMode, StreamQualityPreset } from '../types';
+
+const QUALITY_PRESETS: Record<StreamQualityPreset, { fps: number; quality: number; maxWidth: number }> = {
+  eco: { fps: 10, quality: 52, maxWidth: 420 },
+  balanced: { fps: 18, quality: 70, maxWidth: 540 },
+  smooth: { fps: 28, quality: 82, maxWidth: 720 }
+};
 
 export class MirrorPanel implements vscode.Disposable {
   public static currentPanel: MirrorPanel | undefined;
@@ -9,6 +15,8 @@ export class MirrorPanel implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private isRecording = false;
   private isStreaming = false;
+  private currentPreset: StreamQualityPreset = 'balanced';
+  private orientationMode: DeviceOrientationMode = 'auto';
 
   public static createOrShow(
     extensionUri: vscode.Uri,
@@ -47,7 +55,12 @@ export class MirrorPanel implements vscode.Disposable {
 
     this.disposables.push(
       this.panel.onDidDispose(() => this.dispose()),
-      this.bridge.onConnectionChanged((conn) => this.postConnectionState(conn)),
+      this.bridge.onConnectionChanged((conn) => {
+        this.postConnectionState(conn);
+        if (conn?.authenticated && !conn.reconnecting && !this.isStreaming) {
+          void this.startStream();
+        }
+      }),
       this.bridge.onFrame((frame) => this.postFrame(frame)),
       this.bridge.onStreamStatus((st) => {
         this.isStreaming = Boolean(st.streaming);
@@ -71,12 +84,17 @@ export class MirrorPanel implements vscode.Disposable {
     this.postConnectionState(this.bridge.connection);
   }
 
-  public async startStream(): Promise<void> {
+  public async startStream(preset?: StreamQualityPreset): Promise<void> {
     if (!this.bridge.isConnected) return;
+    if (preset) {
+      this.currentPreset = preset;
+    }
     const cfg = vscode.workspace.getConfiguration('droidbridge');
-    const fps = cfg.get<number>('streamFps', 18);
-    const quality = cfg.get<number>('streamQuality', 70);
-    const maxWidth = cfg.get<number>('streamMaxWidth', 540);
+    const p = QUALITY_PRESETS[this.currentPreset];
+    const fps = preset ? p.fps : cfg.get<number>('streamFps', p.fps);
+    const quality = preset ? p.quality : cfg.get<number>('streamQuality', p.quality);
+    const maxWidth = preset ? p.maxWidth : cfg.get<number>('streamMaxWidth', p.maxWidth);
+
     try {
       const res = await this.bridge.sendCommand('stream_screen', {
         action: 'start',
@@ -88,12 +106,14 @@ export class MirrorPanel implements vscode.Disposable {
       void this.panel.webview.postMessage({
         type: 'streamStatus',
         streaming: this.isStreaming,
+        preset: this.currentPreset,
         error: res.ok === false ? String(res.error ?? '') : undefined
       });
     } catch (err) {
       void this.panel.webview.postMessage({
         type: 'streamStatus',
         streaming: false,
+        preset: this.currentPreset,
         error: err instanceof Error ? err.message : String(err)
       });
     }
@@ -107,16 +127,19 @@ export class MirrorPanel implements vscode.Disposable {
       // ignore
     }
     this.isStreaming = false;
-    void this.panel.webview.postMessage({ type: 'streamStatus', streaming: false });
+    void this.panel.webview.postMessage({ type: 'streamStatus', streaming: false, preset: this.currentPreset });
   }
 
   private postConnectionState(conn: ActiveDeviceConnection | undefined): void {
     void this.panel.webview.postMessage({
       type: 'connectionState',
-      connected: Boolean(conn && conn.authenticated),
+      connected: Boolean(conn && conn.authenticated && !conn.reconnecting),
+      reconnecting: Boolean(conn?.reconnecting),
       connection: conn ?? null,
       recording: this.isRecording,
-      streaming: this.isStreaming
+      streaming: this.isStreaming,
+      preset: this.currentPreset,
+      orientationMode: this.orientationMode
     });
   }
 
@@ -166,6 +189,52 @@ export class MirrorPanel implements vscode.Disposable {
           break;
         case 'pressKey':
           await this.actions.pressKey(String(msg.key ?? 'BACK'), false);
+          break;
+        case 'setPreset': {
+          const next = String(msg.preset ?? 'balanced') as StreamQualityPreset;
+          if (next === 'eco' || next === 'balanced' || next === 'smooth') {
+            this.currentPreset = next;
+            if (this.bridge.isConnected) {
+              await this.startStream(next);
+            }
+          }
+          break;
+        }
+        case 'cycleRotate': {
+          const nextMode: DeviceOrientationMode =
+            this.orientationMode === 'portrait'
+              ? 'landscape'
+              : this.orientationMode === 'landscape'
+              ? 'auto'
+              : 'landscape';
+          this.orientationMode = nextMode;
+          const res = await this.actions.setOrientation(nextMode);
+          if (!res.ok) {
+            void vscode.window.showWarningMessage(String(res.error ?? 'Rotate requires a USB ADB connection.'));
+          } else {
+            this.syncState();
+          }
+          break;
+        }
+        case 'pushClipboard':
+          await vscode.commands.executeCommand('droidbridge.pushClipboard');
+          break;
+        case 'pullClipboard':
+          await vscode.commands.executeCommand('droidbridge.pullClipboard');
+          break;
+        case 'pasteHostClipboard': {
+          const text = await vscode.env.clipboard.readText();
+          if (text) {
+            await this.actions.clipboard('set', text);
+            await this.actions.typeText(text, false);
+          }
+          break;
+        }
+        case 'switchDevice':
+          await vscode.commands.executeCommand('droidbridge.switchDevice');
+          break;
+        case 'debugBundle':
+          await vscode.commands.executeCommand('droidbridge.captureDebugBundle');
           break;
         case 'toggleStream':
           if (this.isStreaming) {
@@ -233,6 +302,7 @@ export class MirrorPanel implements vscode.Disposable {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
     padding: 8px 14px;
     border-bottom: 1px solid var(--border);
@@ -256,17 +326,19 @@ export class MirrorPanel implements vscode.Disposable {
     background: var(--muted);
   }
   .dot.live { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
   .dot.agent { background: var(--cobalt); box-shadow: 0 0 8px var(--cobalt); }
-  .btn {
+  .btn, select {
     border: 1px solid var(--border);
     background: transparent;
     color: var(--fg);
-    padding: 4px 10px;
+    padding: 4px 9px;
     border-radius: 6px;
     cursor: pointer;
     font-size: 11px;
     font-weight: 500;
   }
+  select option { background: #0f172a; color: #f8fafc; }
   .btn:hover { background: rgba(255,255,255,0.08); }
   .btn.primary { background: var(--cobalt); border-color: var(--cobalt); color: #fff; }
   .btn.recording { background: var(--crimson); border-color: var(--crimson); color: #fff; }
@@ -292,6 +364,11 @@ export class MirrorPanel implements vscode.Disposable {
     justify-content: center;
     max-height: 100%;
     max-width: 100%;
+    transition: border-radius 0.2s ease, padding 0.2s ease;
+  }
+  .phone-bezel.landscape {
+    border-radius: 18px;
+    padding: 10px 14px;
   }
   .screen-wrap {
     position: relative;
@@ -304,8 +381,8 @@ export class MirrorPanel implements vscode.Disposable {
   }
   canvas#screen {
     display: block;
-    max-height: calc(100vh - 155px);
-    max-width: 100%;
+    max-height: calc(100vh - 165px);
+    max-width: calc(100vw - 60px);
     width: auto;
     height: auto;
     cursor: crosshair;
@@ -352,25 +429,35 @@ export class MirrorPanel implements vscode.Disposable {
     border-radius: 6px;
     padding: 4px 8px;
     font-size: 12px;
-    width: 150px;
+    width: 140px;
   }
 </style>
 </head>
 <body>
   <div class="topbar">
-    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-      <span class="pill"><span id="connDot" class="dot"></span><span id="connLabel">Disconnected</span></span>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <button class="pill" id="btnSwitch" title="Click to switch active phone" style="background:transparent;color:var(--fg);cursor:pointer;">
+        <span id="connDot" class="dot"></span>
+        <span id="connLabel">Disconnected</span>
+      </button>
       <span class="pill" id="fpsPill">-- FPS</span>
-      <span class="pill hidden" id="agentPill" style="display:none;"><span class="dot agent"></span><span id="agentLabel">Agent</span></span>
+      <span class="pill" id="orientPill">Portrait</span>
+      <span class="pill" id="agentPill" style="display:none;"><span class="dot agent"></span><span id="agentLabel">Agent</span></span>
     </div>
-    <div style="display:flex;align-items:center;gap:6px;">
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <select id="presetSelect" title="Adaptive stream FPS & quality">
+        <option value="eco">Eco (10fps)</option>
+        <option value="balanced" selected>Balanced (18fps)</option>
+        <option value="smooth">Smooth (28fps)</option>
+      </select>
+      <button class="btn" id="btnRotate" title="Toggle Portrait / Landscape / Auto via ADB">⟳ Rotate</button>
       <button class="btn" id="btnToggleStream">Start Mirror</button>
       <button class="btn" id="btnRefresh">Refresh</button>
     </div>
   </div>
 
   <div class="stage">
-    <div class="phone-bezel">
+    <div id="bezel" class="phone-bezel">
       <div class="screen-wrap">
         <canvas id="screen" width="540" height="1140" tabindex="0"></canvas>
         <canvas id="overlay" width="540" height="1140"></canvas>
@@ -389,12 +476,16 @@ export class MirrorPanel implements vscode.Disposable {
     <button class="btn" data-key="RECENTS">■ Recents</button>
     <button class="btn" data-key="NOTIFICATIONS">▾ Shade</button>
     <input class="text-input" id="textInput" placeholder="Type & press Enter…" />
+    <button class="btn" id="btnPushClip" title="Push desktop clipboard to phone">📋→Phone</button>
+    <button class="btn" id="btnPullClip" title="Copy phone clipboard to desktop">Phone→📋</button>
     <button class="btn" id="btnShot">📷 Shot</button>
-    <button class="btn" id="btnRecord">⏺ Record MP4</button>
+    <button class="btn" id="btnRecord">⏺ MP4</button>
+    <button class="btn" id="btnBundle" title="One-call screenshot + UI tree + crash/Logcat debug bundle">🐞 Bundle</button>
   </div>
 
 <script>
   const vscode = acquireVsCodeApi();
+  const bezel = document.getElementById('bezel');
   const screenCanvas = document.getElementById('screen');
   const overlayCanvas = document.getElementById('overlay');
   const ctx = screenCanvas.getContext('2d');
@@ -402,6 +493,7 @@ export class MirrorPanel implements vscode.Disposable {
   const connDot = document.getElementById('connDot');
   const connLabel = document.getElementById('connLabel');
   const fpsPill = document.getElementById('fpsPill');
+  const orientPill = document.getElementById('orientPill');
   const agentPill = document.getElementById('agentPill');
   const agentLabel = document.getElementById('agentLabel');
   const emptyState = document.getElementById('emptyState');
@@ -410,6 +502,7 @@ export class MirrorPanel implements vscode.Disposable {
   const btnEmptyAction = document.getElementById('btnEmptyAction');
   const btnToggleStream = document.getElementById('btnToggleStream');
   const btnRecord = document.getElementById('btnRecord');
+  const presetSelect = document.getElementById('presetSelect');
   const textInput = document.getElementById('textInput');
 
   let frameCount = 0;
@@ -422,6 +515,7 @@ export class MirrorPanel implements vscode.Disposable {
   let reticles = [];
   let textBuffer = '';
   let textFlushTimer = null;
+  let slowTicks = 0;
 
   setInterval(() => {
     const now = performance.now();
@@ -429,6 +523,16 @@ export class MirrorPanel implements vscode.Disposable {
     if (dt >= 1) {
       const fps = Math.round(frameCount / dt);
       fpsPill.textContent = isStreaming ? fps + ' FPS' : 'Paused';
+      if (isStreaming && presetSelect.value === 'smooth' && fps > 0 && fps < 8) {
+        slowTicks += 1;
+        if (slowTicks >= 4) {
+          slowTicks = 0;
+          presetSelect.value = 'balanced';
+          vscode.postMessage({ type: 'setPreset', preset: 'balanced' });
+        }
+      } else {
+        slowTicks = 0;
+      }
       frameCount = 0;
       lastFpsTick = now;
     }
@@ -539,6 +643,11 @@ export class MirrorPanel implements vscode.Disposable {
 
   screenCanvas.addEventListener('keydown', (evt) => {
     if (!isConnected) return;
+    if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === 'v') {
+      evt.preventDefault();
+      vscode.postMessage({ type: 'pasteHostClipboard' });
+      return;
+    }
     if (evt.key === 'Enter') {
       evt.preventDefault();
       flushTextBuffer();
@@ -578,6 +687,14 @@ export class MirrorPanel implements vscode.Disposable {
     });
   });
 
+  presetSelect.addEventListener('change', () => {
+    vscode.postMessage({ type: 'setPreset', preset: presetSelect.value });
+  });
+  document.getElementById('btnSwitch').addEventListener('click', () => vscode.postMessage({ type: 'switchDevice' }));
+  document.getElementById('btnRotate').addEventListener('click', () => vscode.postMessage({ type: 'cycleRotate' }));
+  document.getElementById('btnPushClip').addEventListener('click', () => vscode.postMessage({ type: 'pushClipboard' }));
+  document.getElementById('btnPullClip').addEventListener('click', () => vscode.postMessage({ type: 'pullClipboard' }));
+  document.getElementById('btnBundle').addEventListener('click', () => vscode.postMessage({ type: 'debugBundle' }));
   btnToggleStream.addEventListener('click', () => vscode.postMessage({ type: 'toggleStream' }));
   document.getElementById('btnRefresh').addEventListener('click', () => vscode.postMessage({ type: 'refreshStatus' }));
   document.getElementById('btnShot').addEventListener('click', () => vscode.postMessage({ type: 'screenshot' }));
@@ -590,6 +707,9 @@ export class MirrorPanel implements vscode.Disposable {
     const msg = event.data;
     if (msg.type === 'frame') {
       emptyState.classList.add('hidden');
+      const isLandscape = msg.width > msg.height;
+      bezel.classList.toggle('landscape', isLandscape);
+      orientPill.textContent = isLandscape ? 'Landscape' : 'Portrait';
       const img = new Image();
       img.onload = () => {
         if (screenCanvas.width !== msg.width || screenCanvas.height !== msg.height) {
@@ -605,11 +725,23 @@ export class MirrorPanel implements vscode.Disposable {
     } else if (msg.type === 'connectionState') {
       isConnected = Boolean(msg.connected);
       isStreaming = Boolean(msg.streaming);
-      if (isConnected && msg.connection) {
-        connDot.classList.add('live');
+      if (msg.preset) presetSelect.value = msg.preset;
+
+      if (msg.reconnecting && msg.connection) {
+        connDot.className = 'dot warn';
+        connLabel.textContent = 'Reconnecting ' + msg.connection.name + '…';
+        emptyState.classList.remove('hidden');
+        emptyTitle.textContent = 'Reconnecting to ' + msg.connection.name + '…';
+        emptyDesc.textContent = 'Auto-retrying USB / Wi-Fi link with backoff. Replug cable if disconnected.';
+        btnEmptyAction.textContent = 'Reconnect Now';
+      } else if (isConnected && msg.connection) {
+        connDot.className = 'dot live';
         const c = msg.connection;
-        connLabel.textContent = c.name + ' (' + c.transport.toUpperCase() + (c.latencyMs ? ' ' + c.latencyMs + 'ms' : '') + ')';
+        connLabel.textContent = c.name + ' (' + c.transport.toUpperCase() + (c.latencyMs ? ' ' + c.latencyMs + 'ms' : '') + ') ▾';
         const r = c.readiness;
+        if (r && r.orientation) {
+          orientPill.textContent = r.orientation === 'landscape' ? 'Landscape' : 'Portrait';
+        }
         if (r && !r.screenCaptureGranted) {
           emptyState.classList.remove('hidden');
           emptyTitle.textContent = 'Enable Screen Capture on Phone';
@@ -624,8 +756,8 @@ export class MirrorPanel implements vscode.Disposable {
           emptyState.classList.add('hidden');
         }
       } else {
-        connDot.classList.remove('live');
-        connLabel.textContent = 'Disconnected';
+        connDot.className = 'dot';
+        connLabel.textContent = 'Disconnected ▾';
         emptyState.classList.remove('hidden');
         emptyTitle.textContent = 'Connect Your Android Device';
         emptyDesc.textContent = 'Plug in via USB debugging (auto-connects) or pair over Wi-Fi in the DroidBridge sidebar.';
@@ -634,6 +766,7 @@ export class MirrorPanel implements vscode.Disposable {
       btnToggleStream.textContent = isStreaming ? 'Pause Mirror' : 'Start Mirror';
     } else if (msg.type === 'streamStatus') {
       isStreaming = Boolean(msg.streaming);
+      if (msg.preset) presetSelect.value = msg.preset;
       btnToggleStream.textContent = isStreaming ? 'Pause Mirror' : 'Start Mirror';
       if (msg.error) {
         emptyState.classList.remove('hidden');
@@ -645,7 +778,7 @@ export class MirrorPanel implements vscode.Disposable {
       }
     } else if (msg.type === 'recordStatus') {
       const rec = Boolean(msg.recording);
-      btnRecord.textContent = rec ? '⏹ Stop & Save MP4' : '⏺ Record MP4';
+      btnRecord.textContent = rec ? '⏹ Save MP4' : '⏺ MP4';
       btnRecord.classList.toggle('recording', rec);
     } else if (msg.type === 'agentReticle') {
       const r = msg.reticle;

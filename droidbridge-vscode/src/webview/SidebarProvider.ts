@@ -52,6 +52,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
         case 'connectUsb':
           await vscode.commands.executeCommand('droidbridge.connectUsb', msg.serial);
           break;
+        case 'grantPermissions':
+          await vscode.commands.executeCommand('droidbridge.grantPermissionsAdb', msg.serial);
+          break;
+        case 'switchDevice':
+          await vscode.commands.executeCommand('droidbridge.switchDevice');
+          break;
         case 'scanWifi':
           await this.mdns.scanOnce();
           this.postState();
@@ -79,6 +85,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
           break;
         case 'toggleRecord':
           await vscode.commands.executeCommand('droidbridge.toggleRecording');
+          break;
+        case 'debugBundle':
+          await vscode.commands.executeCommand('droidbridge.captureDebugBundle');
+          break;
+        case 'pushClip':
+          await vscode.commands.executeCommand('droidbridge.pushClipboard');
           break;
         case 'hotReload':
           await vscode.commands.executeCommand('droidbridge.hotReload');
@@ -163,6 +175,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    flex-wrap: wrap;
   }
   .grid2 {
     display: grid;
@@ -205,6 +218,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
     flex-direction: column;
     gap: 4px;
   }
+  .item.active-item {
+    border-color: rgba(16,185,129,0.55);
+  }
   .muted { color: var(--muted); font-size: 11px; }
 </style>
 </head>
@@ -224,7 +240,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
   <div class="card">
     <div class="section-title">
       <span>USB &amp; Wi-Fi Devices</span>
-      <button class="btn sm" id="btnScanWifi">Scan Wi-Fi</button>
+      <div style="display:flex;gap:4px;">
+        <button class="btn sm" id="btnSwitch">Switch</button>
+        <button class="btn sm" id="btnScanWifi">Scan</button>
+      </div>
     </div>
     <div id="devicesList" class="muted">Searching ADB &amp; LAN…</div>
     <button class="btn" id="btnManualWifi">Pair Wi-Fi by IP / Code</button>
@@ -234,9 +253,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
     <div class="section-title"><span>Quick Testing &amp; Deploy</span></div>
     <div class="grid2">
       <button class="btn" id="btnDeploy">Deploy APK</button>
-      <button class="btn" id="btnHotReload">Hot Reload</button>
+      <button class="btn" id="btnDebugBundle">Debug Bundle</button>
       <button class="btn" id="btnShot">Screenshot</button>
       <button class="btn" id="btnRecord">Record MP4</button>
+      <button class="btn" id="btnPushClip">Send Clipboard</button>
+      <button class="btn" id="btnHotReload">Hot Reload</button>
     </div>
   </div>
 
@@ -246,7 +267,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
       <button class="btn sm" id="btnCopyMcp">Copy MCP</button>
     </div>
     <div class="mono muted" id="mcpUrl">http://127.0.0.1:8776/mcp</div>
-    <div id="agentFeed" class="muted">No agent actions yet. Copilot &amp; MCP agents can inspect UI, tap, screenshot, record MP4 &amp; read Logcat.</div>
+    <div id="agentFeed" class="muted">27 agent tools active (semantic tap/wait/assert, debug bundle, smoke test, clipboard, multi-device).</div>
   </div>
 
 <script>
@@ -259,12 +280,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
 
   document.getElementById('btnMirror').onclick = () => vscode.postMessage({ type: 'openMirror' });
   document.getElementById('btnTelemetry').onclick = () => vscode.postMessage({ type: 'openTelemetry' });
+  document.getElementById('btnSwitch').onclick = () => vscode.postMessage({ type: 'switchDevice' });
   document.getElementById('btnScanWifi').onclick = () => vscode.postMessage({ type: 'scanWifi' });
   document.getElementById('btnManualWifi').onclick = () => vscode.postMessage({ type: 'pairWifi' });
   document.getElementById('btnDeploy').onclick = () => vscode.postMessage({ type: 'deployApk' });
+  document.getElementById('btnDebugBundle').onclick = () => vscode.postMessage({ type: 'debugBundle' });
   document.getElementById('btnHotReload').onclick = () => vscode.postMessage({ type: 'hotReload' });
   document.getElementById('btnShot').onclick = () => vscode.postMessage({ type: 'screenshot' });
   document.getElementById('btnRecord').onclick = () => vscode.postMessage({ type: 'toggleRecord' });
+  document.getElementById('btnPushClip').onclick = () => vscode.postMessage({ type: 'pushClip' });
   document.getElementById('btnCopyMcp').onclick = () => vscode.postMessage({ type: 'copyMcp' });
 
   function escapeHtml(s) {
@@ -278,7 +302,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
     mcpUrl.textContent = msg.mcpEndpoint;
 
     const conn = msg.connection;
-    if (conn && conn.authenticated) {
+    if (conn && conn.reconnecting) {
+      statusBadge.textContent = 'Reconnecting…';
+      statusBadge.className = 'pill warn';
+      activeBody.innerHTML = '<div><strong>' + escapeHtml(conn.name) + '</strong></div><div class="muted">Auto-reconnecting with backoff…</div>';
+    } else if (conn && conn.authenticated) {
       statusBadge.textContent = conn.transport.toUpperCase() + ' Connected';
       statusBadge.className = 'pill ok';
       const r = conn.readiness;
@@ -287,13 +315,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
         readinessHtml = '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">' +
           '<span class="pill ' + (r.accessibilityEnabled ? 'ok' : 'warn') + '">Touch ' + (r.accessibilityEnabled ? 'OK' : 'Off') + '</span>' +
           '<span class="pill ' + (r.screenCaptureGranted ? 'ok' : 'warn') + '">Mirror ' + (r.screenCaptureGranted ? 'OK' : 'Off') + '</span>' +
-          '<span class="pill ' + (r.systemLogcatGranted ? 'ok' : 'warn') + '">Logcat ' + (r.systemLogcatGranted ? 'OK' : 'App-only') + '</span>' +
+          '<span class="pill ' + (r.systemLogcatGranted ? 'ok' : 'warn') + '">Logcat ' + (r.systemLogcatGranted ? 'OK' : 'App') + '</span>' +
           '</div>';
       }
+      const adbFixBtn = conn.serial
+        ? '<button class="btn sm" onclick="grantPermissions(\'' + escapeHtml(conn.serial) + '\')">Fix Perms (ADB)</button>'
+        : '';
       activeBody.innerHTML =
-        '<div><strong>' + escapeHtml(conn.name) + '</strong> <span class="mono muted">(' + escapeHtml(conn.host) + ')</span></div>' +
+        '<div><strong>' + escapeHtml(conn.name) + '</strong> <span class="mono muted">(' + escapeHtml(conn.host) + ':' + conn.wsPort + ')</span></div>' +
         readinessHtml +
-        '<div style="margin-top:6px;"><button class="btn sm" onclick="disconnect()">Disconnect</button></div>';
+        '<div style="display:flex;gap:6px;margin-top:6px;">' + adbFixBtn + '<button class="btn sm" onclick="disconnect()">Disconnect</button></div>';
     } else {
       statusBadge.textContent = 'Offline';
       statusBadge.className = 'pill warn';
@@ -307,19 +338,22 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
     } else {
       let html = '';
       for (const d of adb) {
-        html += '<div class="item">' +
-          '<div class="row"><strong>USB: ' + escapeHtml(d.model) + '</strong><span class="pill ' + (d.state === 'device' ? 'ok' : 'warn') + '">' + escapeHtml(d.state) + '</span></div>' +
+        const isActive = conn && conn.serial === d.serial;
+        html += '<div class="item ' + (isActive ? 'active-item' : '') + '">' +
+          '<div class="row"><strong>USB: ' + escapeHtml(d.model) + '</strong><span class="pill ' + (isActive ? 'ok' : (d.state === 'device' ? 'ok' : 'warn')) + '">' + (isActive ? 'Active' : escapeHtml(d.state)) + '</span></div>' +
           '<div class="mono muted">' + escapeHtml(d.serial) + '</div>' +
           '<div class="row">' +
-          '<button class="btn sm primary" onclick="connectUsb(\'' + escapeHtml(d.serial) + '\')">Connect</button>' +
-          '<button class="btn sm" onclick="installCompanion(\'' + escapeHtml(d.serial) + '\')">Install App</button>' +
+          '<button class="btn sm primary" onclick="connectUsb(\'' + escapeHtml(d.serial) + '\')">' + (isActive ? 'Reconnect' : 'Use Phone') + '</button>' +
+          '<button class="btn sm" onclick="grantPermissions(\'' + escapeHtml(d.serial) + '\')">ADB Perms</button>' +
+          '<button class="btn sm" onclick="installCompanion(\'' + escapeHtml(d.serial) + '\')">Install</button>' +
           '</div></div>';
       }
       for (const w of wifi) {
-        html += '<div class="item">' +
-          '<div class="row"><strong>Wi-Fi: ' + escapeHtml(w.serviceName) + '</strong><span class="pill ok">LAN</span></div>' +
+        const isActive = conn && conn.transport === 'wifi' && conn.host === w.host;
+        html += '<div class="item ' + (isActive ? 'active-item' : '') + '">' +
+          '<div class="row"><strong>Wi-Fi: ' + escapeHtml(w.serviceName) + '</strong><span class="pill ok">' + (isActive ? 'Active' : 'LAN') + '</span></div>' +
           '<div class="mono muted">' + escapeHtml(w.host) + ':' + w.wsPort + '</div>' +
-          '<button class="btn sm primary" onclick="pairWifi(\'' + escapeHtml(w.host) + '\',' + w.httpPort + ',' + w.wsPort + ')">Pair &amp; Connect</button>' +
+          '<button class="btn sm primary" onclick="pairWifi(\'' + escapeHtml(w.host) + '\',' + w.httpPort + ',' + w.wsPort + ')">' + (isActive ? 'Reconnect' : 'Pair & Use') + '</button>' +
           '</div>';
       }
       devicesList.innerHTML = html;
@@ -327,7 +361,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
 
     const acts = msg.activities || [];
     if (acts.length === 0) {
-      agentFeed.innerHTML = '<div class="muted">Ready for AI agents (18 LM tools + MCP proxy active).</div>';
+      agentFeed.innerHTML = '<div class="muted">Ready for AI agents (27 LM tools + MCP proxy active).</div>';
     } else {
       agentFeed.innerHTML = acts.map((a) => {
         const cls = a.status === 'ok' ? 'ok' : (a.status === 'error' ? 'err' : 'warn');
@@ -341,6 +375,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider, vscode.Dispo
   });
 
   window.connectUsb = (serial) => vscode.postMessage({ type: 'connectUsb', serial });
+  window.grantPermissions = (serial) => vscode.postMessage({ type: 'grantPermissions', serial });
   window.installCompanion = (serial) => vscode.postMessage({ type: 'installCompanion', serial });
   window.pairWifi = (host, httpPort, wsPort) => vscode.postMessage({ type: 'pairWifi', host, httpPort, wsPort });
   window.disconnect = () => vscode.postMessage({ type: 'disconnect' });

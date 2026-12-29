@@ -74,7 +74,6 @@ export class LocalMcpProxy implements vscode.Disposable {
       });
 
       server.on('error', () => {
-        // Fallback to ephemeral port if configured port is busy
         server.listen(0, '127.0.0.1', () => {
           const addr = server.address();
           if (addr && typeof addr === 'object') {
@@ -146,7 +145,7 @@ export class LocalMcpProxy implements vscode.Disposable {
         result: {
           protocolVersion: '2024-11-05',
           capabilities: { tools: { listChanged: true }, resources: { listChanged: true } },
-          serverInfo: { name: 'DroidBridge VS Code MCP Proxy', version: '1.0.0' }
+          serverInfo: { name: 'DroidBridge VS Code MCP Proxy', version: '1.1.0' }
         }
       });
     }
@@ -165,7 +164,6 @@ export class LocalMcpProxy implements vscode.Disposable {
       return this.executeToolCall(id, name, args);
     }
 
-    // Forward resources or unknown methods directly to the connected Android device MCP endpoint
     return this.bridge.forwardMcpJsonRpc(raw);
   }
 
@@ -174,6 +172,23 @@ export class LocalMcpProxy implements vscode.Disposable {
     name: string,
     args: Record<string, unknown>
   ): Promise<string> {
+    if (name === 'droidbridge_list_devices') {
+      const res = await this.actions.listDevices();
+      return JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }], isError: false }
+      });
+    }
+    if (name === 'droidbridge_switch_device') {
+      const res = await this.actions.switchDevice(String(args.target ?? ''));
+      return JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }], isError: res.ok === false }
+      });
+    }
+
     if (!this.bridge.isConnected) {
       return JSON.stringify({
         jsonrpc: '2.0',
@@ -201,6 +216,35 @@ export class LocalMcpProxy implements vscode.Disposable {
         return JSON.stringify({ jsonrpc: '2.0', id, result: { content, isError: !shot.ok } });
       }
 
+      if (name === 'droidbridge_debug_bundle') {
+        const bundle = await this.actions.captureDebugBundle(
+          typeof args.label === 'string' ? args.label : 'debug',
+          typeof args.log_limit === 'number' ? args.log_limit : 80
+        );
+        const content: Array<Record<string, unknown>> = [];
+        if (bundle.screenshotBase64) {
+          content.push({ type: 'image', data: bundle.screenshotBase64, mimeType: 'image/jpeg' });
+        }
+        content.push({ type: 'text', text: JSON.stringify(bundle.summary, null, 2) });
+        return JSON.stringify({ jsonrpc: '2.0', id, result: { content, isError: false } });
+      }
+
+      if (name === 'droidbridge_build_and_smoke_test') {
+        const res = await this.actions.buildAndSmokeTest({
+          gradleTask: typeof args.gradle_task === 'string' ? args.gradle_task : undefined,
+          apkPath: typeof args.apk_path === 'string' ? args.apk_path : undefined,
+          packageName: typeof args.package_name === 'string' ? args.package_name : undefined,
+          expectText: typeof args.expect_text === 'string' ? args.expect_text : undefined,
+          waitSec: typeof args.wait_sec === 'number' ? args.wait_sec : undefined
+        });
+        const content: Array<Record<string, unknown>> = [];
+        if (res.screenshotBase64) {
+          content.push({ type: 'image', data: res.screenshotBase64, mimeType: 'image/jpeg' });
+        }
+        content.push({ type: 'text', text: JSON.stringify(res.report, null, 2) });
+        return JSON.stringify({ jsonrpc: '2.0', id, result: { content, isError: !res.passed } });
+      }
+
       if (name === 'droidbridge_record_screen' || name === 'antigravity_record_screen') {
         const res = await this.actions.recordScreen(
           args.action === 'stop' ? 'stop' : 'start',
@@ -225,7 +269,6 @@ export class LocalMcpProxy implements vscode.Disposable {
         });
       }
 
-      // Fallback directly to Android device's /mcp endpoint for any antigravity_* alias
       return await this.bridge.forwardMcpJsonRpc(
         JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } })
       );
@@ -250,6 +293,38 @@ export class LocalMcpProxy implements vscode.Disposable {
         return this.actions.getDeviceStatus();
       case 'droidbridge_inspect_ui':
         return this.actions.inspectUiTree(Number(args.max_nodes ?? 140));
+      case 'droidbridge_tap_text':
+        return this.actions.tapByText(
+          typeof args.query === 'string' ? args.query : undefined,
+          typeof args.view_id === 'string' ? args.view_id : undefined,
+          Boolean(args.exact),
+          Number(args.timeout_ms ?? 3500)
+        );
+      case 'droidbridge_wait_for_element':
+        return this.actions.waitForElement(
+          typeof args.query === 'string' ? args.query : undefined,
+          typeof args.view_id === 'string' ? args.view_id : undefined,
+          Boolean(args.exact),
+          Number(args.timeout_ms ?? 5000)
+        );
+      case 'droidbridge_assert_visible':
+        return this.actions.assertVisible(
+          typeof args.query === 'string' ? args.query : undefined,
+          typeof args.view_id === 'string' ? args.view_id : undefined,
+          Boolean(args.exact),
+          Number(args.timeout_ms ?? 3000)
+        );
+      case 'droidbridge_scroll_to_text':
+        return this.actions.scrollToText(
+          String(args.query ?? ''),
+          (args.direction as 'down' | 'up' | 'left' | 'right') ?? 'down',
+          Number(args.max_swipes ?? 6)
+        );
+      case 'droidbridge_clipboard':
+        return this.actions.clipboard(
+          args.action === 'set' ? 'set' : 'get',
+          typeof args.text === 'string' ? args.text : undefined
+        );
       case 'droidbridge_tap':
         return this.actions.tap(Number(args.x ?? 0), Number(args.y ?? 0), args.normalized !== false, true);
       case 'droidbridge_swipe':
@@ -316,14 +391,117 @@ export class LocalMcpProxy implements vscode.Disposable {
   private getToolsCatalog(): Array<Record<string, unknown>> {
     return [
       {
+        name: 'droidbridge_list_devices',
+        description: 'List all discovered USB & Wi-Fi Android devices and identify the active target.',
+        inputSchema: { type: 'object', properties: {} }
+      },
+      {
+        name: 'droidbridge_switch_device',
+        description: 'Switch the active DroidBridge phone by USB serial or Wi-Fi host IP.',
+        inputSchema: {
+          type: 'object',
+          properties: { target: { type: 'string', description: 'USB serial or Wi-Fi IP address' } },
+          required: ['target']
+        }
+      },
+      {
         name: 'droidbridge_device_status',
-        description: 'Check connected Android hardware, OS version, battery, and Accessibility/Screen Capture readiness.',
+        description: 'Check connected Android hardware, OS version, orientation, battery, and readiness.',
         inputSchema: { type: 'object', properties: {} }
       },
       {
         name: 'droidbridge_inspect_ui',
         description: 'Inspect the active Android Accessibility UI tree with text, view IDs, flags, and normalized 0..1 tap coordinates.',
         inputSchema: { type: 'object', properties: { max_nodes: { type: 'integer' } } }
+      },
+      {
+        name: 'droidbridge_tap_text',
+        description: 'Find a UI element by text, content description, or view_id and tap it automatically.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            exact: { type: 'boolean' },
+            timeout_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_wait_for_element',
+        description: 'Wait until a UI element matching query or view_id appears on screen.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            exact: { type: 'boolean' },
+            timeout_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_assert_visible',
+        description: 'Assert that a UI element matching query or view_id is visible on screen.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string' },
+            view_id: { type: 'string' },
+            exact: { type: 'boolean' },
+            timeout_ms: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_scroll_to_text',
+        description: 'Scroll the Android screen until matching text appears.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string' },
+            direction: { type: 'string', enum: ['down', 'up', 'left', 'right'] },
+            max_swipes: { type: 'integer' }
+          },
+          required: ['query']
+        }
+      },
+      {
+        name: 'droidbridge_clipboard',
+        description: 'Read or write plain text on the connected Android device clipboard.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['get', 'set'] },
+            text: { type: 'string' }
+          },
+          required: ['action']
+        }
+      },
+      {
+        name: 'droidbridge_debug_bundle',
+        description: 'One-call failure & diagnostics snapshot: captures screenshot, UI tree, recent W/E Logcat, crash/ANR traces, and perf metrics.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            log_limit: { type: 'integer' }
+          }
+        }
+      },
+      {
+        name: 'droidbridge_build_and_smoke_test',
+        description: 'Run Gradle build, install APK to active device, launch app, check crashes, optionally assert visible text, and capture screenshot.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            gradle_task: { type: 'string' },
+            apk_path: { type: 'string' },
+            package_name: { type: 'string' },
+            expect_text: { type: 'string' },
+            wait_sec: { type: 'integer' }
+          }
+        }
       },
       {
         name: 'droidbridge_tap',

@@ -1,4 +1,6 @@
 export type TransportType = 'usb' | 'wifi';
+export type StreamQualityPreset = 'eco' | 'balanced' | 'smooth';
+export type DeviceOrientationMode = 'portrait' | 'landscape' | 'auto';
 
 export interface AdbDevice {
   serial: string;
@@ -24,6 +26,8 @@ export interface DeviceReadinessStatus {
   androidVersion: string;
   apiLevel: number;
   resolution: string;
+  orientation: 'portrait' | 'landscape';
+  rotationDeg: number;
   ipAddress: string;
   networkTransport: string;
   batteryPercent: number;
@@ -51,6 +55,7 @@ export interface ActiveDeviceConnection {
   wsPort: number;
   httpPort: number;
   authenticated: boolean;
+  reconnecting?: boolean;
   latencyMs: number;
   readiness?: DeviceReadinessStatus;
 }
@@ -111,3 +116,4 @@ export const DBPK_TYPE_FINISH = 0x03;
 
 export const DROIDBRIDGE_ANDROID_PACKAGE = 'com.aistudio.droidbridge.xkmqpw';
 export const DROIDBRIDGE_MAIN_ACTIVITY = `${DROIDBRIDGE_ANDROID_PACKAGE}/com.example.MainActivity`;
+export const DROIDBRIDGE_ACCESSIBILITY_SERVICE = `${DROIDBRIDGE_ANDROID_PACKAGE}/com.example.service.DroidBridgeAccessibilityService`;

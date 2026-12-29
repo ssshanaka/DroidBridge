@@ -1,10 +1,13 @@
 package com.example.service
 
 import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -12,6 +15,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
 import android.util.Base64
+import android.view.Display
+import android.view.Surface
 import com.example.data.local.DeploymentRecordEntity
 import com.example.data.repository.BridgeRepository
 import com.example.installer.ApkInstallerManager
@@ -46,6 +51,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -863,6 +869,15 @@ class BridgeCoordinator(
         }
 
         val dm = context.resources.displayMetrics
+        val displayManager = context.getSystemService(DisplayManager::class.java)
+        val rotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        val orientation = if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) "landscape" else "portrait"
+        val rotationDeg = when (rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
         return JSONObject().apply {
             put("ok", true)
             put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -870,6 +885,8 @@ class BridgeCoordinator(
             put("api_level", Build.VERSION.SDK_INT)
             put("abis", JSONArray(Build.SUPPORTED_ABIS.toList()))
             put("resolution", "${dm.widthPixels}x${dm.heightPixels}")
+            put("orientation", orientation)
+            put("rotation_deg", rotationDeg)
             put("density_dpi", dm.densityDpi)
             put("ip_address", mdnsManager.getLocalIpAddress())
             put("network_transport", transport)
@@ -926,6 +943,59 @@ class BridgeCoordinator(
             put("last_recording_size_bytes", latestRec?.length() ?: 0L)
             put("active_sessions", embeddedServer.inboundSessions.value.size)
         }
+    }
+
+    override suspend fun handleGetClipboard(): JSONObject = withContext(Dispatchers.Main) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return@withContext JSONObject().put("ok", false).put("error", "ClipboardManager unavailable")
+        val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        JSONObject().apply {
+            put("ok", true)
+            put("text", text)
+            put("length", text.length)
+        }
+    }
+
+    override suspend fun handleSetClipboard(text: String): JSONObject = withContext(Dispatchers.Main) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return@withContext JSONObject().put("ok", false).put("error", "ClipboardManager unavailable")
+        cm.setPrimaryClip(ClipData.newPlainText("DroidBridge", text))
+        JSONObject().apply {
+            put("ok", true)
+            put("length", text.length)
+        }
+    }
+
+    override suspend fun handleTapText(
+        query: String?,
+        viewId: String?,
+        exact: Boolean,
+        timeoutMs: Long
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return acc.tapByText(query, viewId, exact, timeoutMs)
+    }
+
+    override suspend fun handleWaitForElement(
+        query: String?,
+        viewId: String?,
+        exact: Boolean,
+        timeoutMs: Long
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return acc.waitForElement(query, viewId, exact, timeoutMs)
+    }
+
+    override suspend fun handleScrollToText(
+        query: String,
+        direction: String,
+        maxSwipes: Int
+    ): JSONObject {
+        val acc = DroidBridgeAccessibilityService.instance.value
+            ?: return JSONObject().put("ok", false).put("error", "AccessibilityService not enabled")
+        return acc.scrollToText(query, direction, maxSwipes)
     }
 
     suspend fun runInspectorTool(toolName: String, argumentsJson: String): String {

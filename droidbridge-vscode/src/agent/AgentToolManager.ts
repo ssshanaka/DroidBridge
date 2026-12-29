@@ -7,6 +7,18 @@ function jsonResult(data: unknown): vscode.LanguageModelToolResult {
   ]);
 }
 
+function jsonWithOptionalImage(data: unknown, base64?: string): vscode.LanguageModelToolResult {
+  const parts: unknown[] = [new vscode.LanguageModelTextPart(JSON.stringify(data, null, 2))];
+  const lmDataPart = (vscode as unknown as {
+    LanguageModelDataPart?: { image: (data: Uint8Array, mime: string) => unknown };
+  }).LanguageModelDataPart;
+
+  if (base64 && lmDataPart?.image) {
+    parts.push(lmDataPart.image(Buffer.from(base64, 'base64'), 'image/jpeg'));
+  }
+  return new vscode.LanguageModelToolResult(parts as vscode.LanguageModelTextPart[]);
+}
+
 export class AgentToolManager implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -38,11 +50,93 @@ export class AgentToolManager implements vscode.Disposable {
       }
     };
 
+    reg('droidbridge_list_devices', async () => jsonResult(await this.actions.listDevices()));
+    reg<{ target: string }>('droidbridge_switch_device', async (input) =>
+      jsonResult(await this.actions.switchDevice(input.target ?? ''))
+    );
+
     reg('droidbridge_device_status', async () => jsonResult(await this.actions.getDeviceStatus()));
 
     reg<{ max_nodes?: number }>('droidbridge_inspect_ui', async (input) =>
       jsonResult(await this.actions.inspectUiTree(input.max_nodes ?? 140))
     );
+
+    reg<{ query?: string; view_id?: string; exact?: boolean; timeout_ms?: number }>(
+      'droidbridge_tap_text',
+      async (input) =>
+        jsonResult(
+          await this.actions.tapByText(
+            input.query,
+            input.view_id,
+            input.exact ?? false,
+            input.timeout_ms ?? 3500
+          )
+        )
+    );
+
+    reg<{ query?: string; view_id?: string; exact?: boolean; timeout_ms?: number }>(
+      'droidbridge_wait_for_element',
+      async (input) =>
+        jsonResult(
+          await this.actions.waitForElement(
+            input.query,
+            input.view_id,
+            input.exact ?? false,
+            input.timeout_ms ?? 5000
+          )
+        )
+    );
+
+    reg<{ query?: string; view_id?: string; exact?: boolean; timeout_ms?: number }>(
+      'droidbridge_assert_visible',
+      async (input) =>
+        jsonResult(
+          await this.actions.assertVisible(
+            input.query,
+            input.view_id,
+            input.exact ?? false,
+            input.timeout_ms ?? 3000
+          )
+        )
+    );
+
+    reg<{ query: string; direction?: 'down' | 'up' | 'left' | 'right'; max_swipes?: number }>(
+      'droidbridge_scroll_to_text',
+      async (input) =>
+        jsonResult(
+          await this.actions.scrollToText(
+            input.query ?? '',
+            input.direction ?? 'down',
+            input.max_swipes ?? 6
+          )
+        )
+    );
+
+    reg<{ action: 'get' | 'set'; text?: string }>('droidbridge_clipboard', async (input) =>
+      jsonResult(await this.actions.clipboard(input.action === 'set' ? 'set' : 'get', input.text))
+    );
+
+    reg<{ label?: string; log_limit?: number }>('droidbridge_debug_bundle', async (input) => {
+      const bundle = await this.actions.captureDebugBundle(input.label ?? 'debug', input.log_limit ?? 80);
+      return jsonWithOptionalImage(bundle.summary, bundle.screenshotBase64);
+    });
+
+    reg<{
+      gradle_task?: string;
+      apk_path?: string;
+      package_name?: string;
+      expect_text?: string;
+      wait_sec?: number;
+    }>('droidbridge_build_and_smoke_test', async (input) => {
+      const res = await this.actions.buildAndSmokeTest({
+        gradleTask: input.gradle_task,
+        apkPath: input.apk_path,
+        packageName: input.package_name,
+        expectText: input.expect_text,
+        waitSec: input.wait_sec
+      });
+      return jsonWithOptionalImage(res.report, res.screenshotBase64);
+    });
 
     reg<{ x: number; y: number; normalized?: boolean }>('droidbridge_tap', async (input) =>
       jsonResult(await this.actions.tap(input.x, input.y, input.normalized ?? true, true))
@@ -88,25 +182,10 @@ export class AgentToolManager implements vscode.Disposable {
 
     reg<{ label?: string }>('droidbridge_screenshot', async (input) => {
       const shot = await this.actions.captureScreenshot(input.label);
-      const parts: Array<vscode.LanguageModelTextPart | vscode.LanguageModelPromptTsxPart | unknown> = [
-        new vscode.LanguageModelTextPart(
-          JSON.stringify({
-            ok: shot.ok,
-            filePath: shot.filePath,
-            error: shot.error
-          })
-        )
-      ];
-
-      const lmDataPart = (vscode as unknown as {
-        LanguageModelDataPart?: { image: (data: Uint8Array, mime: string) => unknown };
-      }).LanguageModelDataPart;
-
-      if (shot.ok && shot.base64 && lmDataPart?.image) {
-        parts.push(lmDataPart.image(Buffer.from(shot.base64, 'base64'), 'image/jpeg'));
-      }
-
-      return new vscode.LanguageModelToolResult(parts as vscode.LanguageModelTextPart[]);
+      return jsonWithOptionalImage(
+        { ok: shot.ok, filePath: shot.filePath, error: shot.error },
+        shot.ok ? shot.base64 : undefined
+      );
     });
 
     reg<{ action: 'start' | 'stop'; duration_sec?: number }>('droidbridge_record_screen', async (input) =>

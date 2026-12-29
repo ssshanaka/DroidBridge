@@ -25,6 +25,17 @@ export interface DbsfFrame {
   jpegBase64: string;
 }
 
+export interface ConnectOptions {
+  id: string;
+  name: string;
+  transport: TransportType;
+  serial?: string;
+  host: string;
+  wsPort: number;
+  httpPort: number;
+  token?: string;
+}
+
 interface PendingRequest {
   resolve: (payload: Record<string, unknown>) => void;
   reject: (err: Error) => void;
@@ -34,6 +45,10 @@ interface PendingRequest {
 export class BridgeClient implements vscode.Disposable {
   private ws: WebSocket | undefined;
   private pingTimer: NodeJS.Timeout | undefined;
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private reconnectAttempts = 0;
+  private intentionalDisconnect = false;
+  private lastOptions: ConnectOptions | undefined;
   private pending = new Map<string, PendingRequest>();
   private logsBuffer: UnifiedLogEntry[] = [];
   private latestPerf: PerfSnapshot | undefined;
@@ -64,12 +79,24 @@ export class BridgeClient implements vscode.Disposable {
   private readonly _onStageInteraction = new vscode.EventEmitter<Record<string, unknown>>();
   readonly onStageInteraction = this._onStageInteraction.event;
 
+  private readonly _onNeedsUsbRefresh = new vscode.EventEmitter<string>();
+  readonly onNeedsUsbRefresh = this._onNeedsUsbRefresh.event;
+
   get connection(): ActiveDeviceConnection | undefined {
     return this.activeConnection;
   }
 
+  get lastTarget(): ConnectOptions | undefined {
+    return this.lastOptions;
+  }
+
   get isConnected(): boolean {
-    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN && this.activeConnection?.authenticated);
+    return Boolean(
+      this.ws &&
+        this.ws.readyState === WebSocket.OPEN &&
+        this.activeConnection?.authenticated &&
+        !this.activeConnection.reconnecting
+    );
   }
 
   get logs(): UnifiedLogEntry[] {
@@ -80,19 +107,19 @@ export class BridgeClient implements vscode.Disposable {
     return this.latestPerf;
   }
 
-  async connect(options: {
-    id: string;
-    name: string;
-    transport: TransportType;
-    serial?: string;
-    host: string;
-    wsPort: number;
-    httpPort: number;
-    token?: string;
-  }): Promise<ActiveDeviceConnection> {
-    this.disconnect();
+  async connect(options: ConnectOptions): Promise<ActiveDeviceConnection> {
+    this.clearReconnectTimer();
+    this.intentionalDisconnect = true;
+    this.closeCurrentSocket();
+    this.intentionalDisconnect = false;
+    this.reconnectAttempts = 0;
+    this.lastOptions = { ...options };
     this.authToken = options.token;
 
+    return this.openSocket(options);
+  }
+
+  private async openSocket(options: ConnectOptions): Promise<ActiveDeviceConnection> {
     const wsUrl = `ws://${options.host}:${options.wsPort}/ws`;
     const conn: ActiveDeviceConnection = {
       id: options.id,
@@ -103,6 +130,7 @@ export class BridgeClient implements vscode.Disposable {
       wsPort: options.wsPort,
       httpPort: options.httpPort,
       authenticated: options.transport === 'usb',
+      reconnecting: false,
       latencyMs: 0
     };
 
@@ -114,12 +142,13 @@ export class BridgeClient implements vscode.Disposable {
       const connectTimeout = setTimeout(() => {
         if (!settled) {
           settled = true;
-          this.disconnect();
+          this.closeCurrentSocket();
           reject(new Error(`Timed out connecting to ${wsUrl}`));
         }
       }, 7000);
 
       ws.on('open', async () => {
+        this.reconnectAttempts = 0;
         if (options.token) {
           this.sendRawEnvelope('auth', {
             token: options.token,
@@ -161,7 +190,7 @@ export class BridgeClient implements vscode.Disposable {
         const wasSettled = settled;
         settled = true;
         clearTimeout(connectTimeout);
-        this.cleanupSocketState();
+        this.handleSocketDrop();
         if (!wasSettled) {
           reject(new Error(`WebSocket closed before handshake (${wsUrl})`));
         }
@@ -171,7 +200,7 @@ export class BridgeClient implements vscode.Disposable {
         if (!settled) {
           settled = true;
           clearTimeout(connectTimeout);
-          this.cleanupSocketState();
+          this.handleSocketDrop();
           reject(err);
         }
       });
@@ -179,31 +208,95 @@ export class BridgeClient implements vscode.Disposable {
   }
 
   disconnect(): void {
+    this.intentionalDisconnect = true;
+    this.clearReconnectTimer();
+    this.closeCurrentSocket();
+    this.lastOptions = undefined;
+    if (this.activeConnection) {
+      this.activeConnection = undefined;
+      this._onConnectionChanged.fire(undefined);
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+  }
+
+  private closeCurrentSocket(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = undefined;
+    }
     if (this.ws) {
       try {
+        this.ws.removeAllListeners();
         this.ws.close();
       } catch {
         // ignore
       }
-    }
-    this.cleanupSocketState();
-  }
-
-  private cleanupSocketState(): void {
-    if (this.pingTimer) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = undefined;
+      this.ws = undefined;
     }
     for (const req of this.pending.values()) {
       clearTimeout(req.timer);
       req.reject(new Error('Device disconnected'));
     }
     this.pending.clear();
-    this.ws = undefined;
-    if (this.activeConnection) {
+  }
+
+  private handleSocketDrop(): void {
+    this.closeCurrentSocket();
+
+    if (this.intentionalDisconnect || !this.lastOptions) {
+      if (this.activeConnection) {
+        this.activeConnection = undefined;
+        this._onConnectionChanged.fire(undefined);
+      }
+      return;
+    }
+
+    const autoReconnect = vscode.workspace
+      .getConfiguration('droidbridge')
+      .get<boolean>('autoReconnect', true);
+
+    if (!autoReconnect || this.reconnectAttempts >= 6) {
       this.activeConnection = undefined;
       this._onConnectionChanged.fire(undefined);
+      return;
     }
+
+    const target = this.lastOptions;
+    this.reconnectAttempts += 1;
+    const delayMs = Math.min(6000, 1400 * this.reconnectAttempts);
+
+    this.activeConnection = {
+      id: target.id,
+      name: target.name,
+      transport: target.transport,
+      serial: target.serial,
+      host: target.host,
+      wsPort: target.wsPort,
+      httpPort: target.httpPort,
+      authenticated: false,
+      reconnecting: true,
+      latencyMs: 0
+    };
+    this._onConnectionChanged.fire({ ...this.activeConnection });
+
+    this.clearReconnectTimer();
+    this.reconnectTimer = setTimeout(async () => {
+      if (this.intentionalDisconnect || !this.lastOptions) return;
+      if (target.transport === 'usb' && target.serial) {
+        this._onNeedsUsbRefresh.fire(target.serial);
+      }
+      try {
+        await this.openSocket(target);
+      } catch {
+        // openSocket failure triggers another backoff step via close/error handler
+      }
+    }, delayMs);
   }
 
   private startHeartbeat(): void {
@@ -219,7 +312,7 @@ export class BridgeClient implements vscode.Disposable {
           }
         })
         .catch(() => {
-          // ignore heartbeat miss
+          // ignore transient ping timeout
         });
     }, 5000);
   }
@@ -292,6 +385,7 @@ export class BridgeClient implements vscode.Disposable {
       case 'pair_response': {
         if (this.activeConnection && (payload.ok === true || payload.status === 'connected')) {
           this.activeConnection.authenticated = true;
+          this.activeConnection.reconnecting = false;
           this._onConnectionChanged.fire({ ...this.activeConnection });
         }
         break;
@@ -398,7 +492,6 @@ export class BridgeClient implements vscode.Disposable {
     const chunkSize = 64 * 1024;
     const totalChunks = Math.max(1, Math.ceil(fileBytes.length / chunkSize));
 
-    // 1. Metadata frame (0x01)
     const metaPayload = Buffer.from(
       JSON.stringify({
         package_name: packageName ?? '',
@@ -417,7 +510,6 @@ export class BridgeClient implements vscode.Disposable {
     metaPayload.copy(metaFrame, 7 + idBuf.length);
     this.ws.send(metaFrame);
 
-    // 2. Chunk frames (0x02)
     for (let i = 0; i < totalChunks; i++) {
       const start = i * chunkSize;
       const slice = fileBytes.subarray(start, Math.min(fileBytes.length, start + chunkSize));
@@ -430,7 +522,7 @@ export class BridgeClient implements vscode.Disposable {
       off += 2;
       idBuf.copy(frame, off);
       off += idBuf.length;
-      frame.writeUInt16BE(0, off); // splitIndex = 0
+      frame.writeUInt16BE(0, off);
       off += 2;
       frame.writeUInt32BE(i, off);
       off += 4;
@@ -441,7 +533,6 @@ export class BridgeClient implements vscode.Disposable {
       onProgress?.(i + 1, totalChunks);
     }
 
-    // 3. Finish frame (0x03)
     const finishFrame = Buffer.alloc(4 + 1 + 2 + idBuf.length);
     DBPK_MAGIC.copy(finishFrame, 0);
     finishFrame.writeUInt8(DBPK_TYPE_FINISH, 4);
@@ -454,12 +545,15 @@ export class BridgeClient implements vscode.Disposable {
 
   async fetchStatus(): Promise<DeviceReadinessStatus> {
     const raw = await this.httpRequestJson('GET', '/api/status');
+    const orientRaw = String(raw.orientation ?? 'portrait').toLowerCase();
     const status: DeviceReadinessStatus = {
       ok: Boolean(raw.ok),
       model: String(raw.model ?? 'Android Device'),
       androidVersion: String(raw.android_version ?? ''),
       apiLevel: Number(raw.api_level ?? 0),
       resolution: String(raw.resolution ?? ''),
+      orientation: orientRaw === 'landscape' ? 'landscape' : 'portrait',
+      rotationDeg: Number(raw.rotation_deg ?? 0),
       ipAddress: String(raw.ip_address ?? ''),
       networkTransport: String(raw.network_transport ?? ''),
       batteryPercent: Number(raw.battery_percent ?? 0),
@@ -609,6 +703,7 @@ export class BridgeClient implements vscode.Disposable {
     this._onStreamStatus.dispose();
     this._onScreenRecord.dispose();
     this._onStageInteraction.dispose();
+    this._onNeedsUsbRefresh.dispose();
   }
 }
 

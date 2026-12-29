@@ -44,6 +44,11 @@ interface BridgeCommandDispatcher {
     suspend fun handleGetPerfMetrics(): JSONObject
     suspend fun handleInspectUiTree(maxNodes: Int = 140): JSONObject
     suspend fun handleGetStatusSnapshot(): JSONObject
+    suspend fun handleGetClipboard(): JSONObject
+    suspend fun handleSetClipboard(text: String): JSONObject
+    suspend fun handleTapText(query: String?, viewId: String?, exact: Boolean, timeoutMs: Long): JSONObject
+    suspend fun handleWaitForElement(query: String?, viewId: String?, exact: Boolean, timeoutMs: Long): JSONObject
+    suspend fun handleScrollToText(query: String, direction: String, maxSwipes: Int): JSONObject
 }
 
 /**
@@ -149,6 +154,25 @@ class McpServerHandler(
                 )
                 "antigravity_get_device_info" -> dispatcher.handleGetDeviceInfo()
                 "antigravity_inspect_ui" -> dispatcher.handleInspectUiTree(args.optInt("max_nodes", 140))
+                "antigravity_get_clipboard" -> dispatcher.handleGetClipboard()
+                "antigravity_set_clipboard" -> dispatcher.handleSetClipboard(args.optString("text", ""))
+                "antigravity_tap_text" -> dispatcher.handleTapText(
+                    query = args.optString("query").takeIf { it.isNotBlank() },
+                    viewId = args.optString("view_id").takeIf { it.isNotBlank() },
+                    exact = args.optBoolean("exact", false),
+                    timeoutMs = args.optLong("timeout_ms", 3500L)
+                )
+                "antigravity_wait_for_element" -> dispatcher.handleWaitForElement(
+                    query = args.optString("query").takeIf { it.isNotBlank() },
+                    viewId = args.optString("view_id").takeIf { it.isNotBlank() },
+                    exact = args.optBoolean("exact", false),
+                    timeoutMs = args.optLong("timeout_ms", 5000L)
+                )
+                "antigravity_scroll_to_text" -> dispatcher.handleScrollToText(
+                    query = args.optString("query", ""),
+                    direction = args.optString("direction", "down"),
+                    maxSwipes = args.optInt("max_swipes", 6)
+                )
                 else -> return jsonRpcError(id, -32602, "Unknown tool: $toolName")
             }
 
@@ -335,6 +359,50 @@ class McpServerHandler(
                 description = "Inspect the live Android Accessibility UI tree with text, view IDs, clickable/editable flags, and normalized tap coordinates.",
                 props = JSONObject().put("max_nodes", JSONObject().put("type", "integer")),
                 required = emptyList()
+            ))
+            put(toolDef(
+                name = "antigravity_tap_text",
+                description = "Find a UI element by visible text, content description, or view_id and tap it automatically.",
+                props = JSONObject().apply {
+                    put("query", JSONObject().put("type", "string"))
+                    put("view_id", JSONObject().put("type", "string"))
+                    put("exact", JSONObject().put("type", "boolean"))
+                    put("timeout_ms", JSONObject().put("type", "integer"))
+                },
+                required = emptyList()
+            ))
+            put(toolDef(
+                name = "antigravity_wait_for_element",
+                description = "Wait until a UI element matching query or view_id appears on screen.",
+                props = JSONObject().apply {
+                    put("query", JSONObject().put("type", "string"))
+                    put("view_id", JSONObject().put("type", "string"))
+                    put("exact", JSONObject().put("type", "boolean"))
+                    put("timeout_ms", JSONObject().put("type", "integer"))
+                },
+                required = emptyList()
+            ))
+            put(toolDef(
+                name = "antigravity_scroll_to_text",
+                description = "Scroll the screen until matching text becomes visible.",
+                props = JSONObject().apply {
+                    put("query", JSONObject().put("type", "string"))
+                    put("direction", JSONObject().put("type", "string").put("enum", JSONArray(listOf("down", "up", "left", "right"))))
+                    put("max_swipes", JSONObject().put("type", "integer"))
+                },
+                required = listOf("query")
+            ))
+            put(toolDef(
+                name = "antigravity_get_clipboard",
+                description = "Read the current plain text from the Android device clipboard.",
+                props = JSONObject(),
+                required = emptyList()
+            ))
+            put(toolDef(
+                name = "antigravity_set_clipboard",
+                description = "Write plain text to the Android device clipboard.",
+                props = JSONObject().put("text", JSONObject().put("type", "string")),
+                required = listOf("text")
             ))
         }
     }

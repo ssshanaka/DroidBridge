@@ -6,6 +6,7 @@ import { DeviceActionService } from './agent/DeviceActionService';
 import { LocalMcpProxy } from './agent/LocalMcpProxy';
 import { BridgeClient } from './bridge/BridgeClient';
 import { MdnsDiscovery } from './discovery/MdnsDiscovery';
+import { DeviceOrientationMode, DiscoveredWifiDevice } from './types';
 import { MirrorPanel } from './webview/MirrorPanel';
 import { SidebarProvider } from './webview/SidebarProvider';
 import { TelemetryPanelProvider } from './webview/TelemetryPanelProvider';
@@ -14,10 +15,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const adb = new AdbManager();
   const mdns = new MdnsDiscovery(context.secrets);
   const bridge = new BridgeClient();
-  const actions = new DeviceActionService(bridge);
+  const actions = new DeviceActionService(bridge, adb);
   const agentTools = new AgentToolManager(actions);
   const mcpProxy = new LocalMcpProxy(actions, bridge);
 
+  let knownWifiDevices: DiscoveredWifiDevice[] = [];
   const cfg = vscode.workspace.getConfiguration('droidbridge');
   await mcpProxy.start(cfg.get<number>('mcpProxyPort', 8776));
   agentTools.registerAll();
@@ -28,10 +30,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const updateStatusBar = () => {
     const conn = bridge.connection;
-    if (conn && conn.authenticated) {
+    if (conn?.reconnecting) {
+      statusBar.text = `$(sync~spin) DroidBridge: Reconnecting ${conn.name}…`;
+      statusBar.tooltip = `Reconnecting to ${conn.name} • MCP Proxy: ${mcpProxy.endpointUrl}`;
+    } else if (conn && conn.authenticated) {
       const lat = conn.latencyMs ? ` ${conn.latencyMs}ms` : '';
       statusBar.text = `$(device-mobile) DroidBridge: ${conn.name} (${conn.transport.toUpperCase()}${lat})`;
-      statusBar.tooltip = `Connected to ${conn.name} (${conn.host}:${conn.wsPort}) • MCP Proxy: ${mcpProxy.endpointUrl}`;
+      statusBar.tooltip = `Connected to ${conn.name} (${conn.host}:${conn.wsPort}) • Click for Live Mirror • MCP: ${mcpProxy.endpointUrl}`;
     } else {
       statusBar.text = '$(plug) DroidBridge: Ready';
       statusBar.tooltip = `Click to open DroidBridge Live Mirror • MCP Proxy: ${mcpProxy.endpointUrl}`;
@@ -52,8 +57,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let activeRecording = false;
   let connectingUsb = false;
 
-  const connectUsbDevice = async (explicitSerial?: string) => {
-    if (connectingUsb) return;
+  const connectUsbDevice = async (explicitSerial?: string, silent = false): Promise<boolean> => {
+    if (connectingUsb) return false;
     connectingUsb = true;
     try {
       const devices = await adb.listDevices();
@@ -62,32 +67,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         : devices.find((d) => d.state === 'device');
 
       if (!ready) {
-        if (explicitSerial !== undefined) {
+        if (!silent && explicitSerial !== undefined) {
           void vscode.window.showWarningMessage(
             'No authorized USB debugging Android device found. Enable USB Debugging and accept the RSA prompt.'
           );
         }
-        return;
+        return false;
       }
 
       const conf = vscode.workspace.getConfiguration('droidbridge');
-      const wsPort = conf.get<number>('wsPort', 8765);
-      const httpPort = conf.get<number>('httpPort', 8766);
+      const deviceWsPort = conf.get<number>('wsPort', 8765);
+      const deviceHttpPort = conf.get<number>('httpPort', 8766);
       const autoLaunch = conf.get<boolean>('autoLaunchCompanion', true);
 
-      const setup = await adb.setupUsbPlugAndPlay(ready.serial, wsPort, httpPort, autoLaunch);
+      const setup = await adb.setupUsbPlugAndPlay(ready.serial, deviceWsPort, deviceHttpPort, autoLaunch);
       if (!setup.companionInstalled) {
-        const pick = await vscode.window.showInformationMessage(
-          `USB device "${ready.model}" detected, but DroidBridge companion APK is not installed.`,
-          'Install Companion APK'
-        );
-        if (pick === 'Install Companion APK') {
-          await vscode.commands.executeCommand('droidbridge.installCompanionApk', ready.serial);
+        if (!silent) {
+          const pick = await vscode.window.showInformationMessage(
+            `USB device "${ready.model}" detected, but DroidBridge companion APK is not installed.`,
+            'Install Companion APK'
+          );
+          if (pick === 'Install Companion APK') {
+            await vscode.commands.executeCommand('droidbridge.installCompanionApk', ready.serial);
+          }
         }
-        return;
+        return false;
       }
 
-      // Give freshly launched Android server a brief moment to bind sockets
       await new Promise((r) => setTimeout(r, setup.launchedApp ? 900 : 150));
 
       await bridge.connect({
@@ -96,26 +102,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         transport: 'usb',
         serial: ready.serial,
         host: '127.0.0.1',
-        wsPort,
-        httpPort
+        wsPort: setup.localWsPort,
+        httpPort: setup.localHttpPort
       });
 
-      void vscode.window.showInformationMessage(
-        `DroidBridge connected to ${bridge.connection?.name ?? ready.model} over USB.`
-      );
+      if (!silent) {
+        void vscode.window.showInformationMessage(
+          `DroidBridge connected to ${bridge.connection?.name ?? ready.model} over USB (ports ${setup.localWsPort}/${setup.localHttpPort}).`
+        );
+      }
+      return true;
     } catch (err) {
-      void vscode.window.showErrorMessage(
-        `USB connection failed: ${err instanceof Error ? err.message : String(err)}`
-      );
+      if (!silent) {
+        void vscode.window.showErrorMessage(
+          `USB connection failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      return false;
     } finally {
       connectingUsb = false;
     }
   };
 
-  const connectWifiDevice = async (presetHost?: string, presetHttpPort?: number, presetWsPort?: number) => {
+  const connectWifiDevice = async (
+    presetHost?: string,
+    presetHttpPort?: number,
+    presetWsPort?: number
+  ): Promise<boolean> => {
     let host = presetHost;
     if (!host) {
       const peers = await mdns.scanOnce();
+      knownWifiDevices = peers;
       if (peers.length > 0) {
         const picked = await vscode.window.showQuickPick(
           [
@@ -128,7 +145,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           ],
           { placeHolder: 'Select a DroidBridge device on Wi-Fi' }
         );
-        if (!picked) return;
+        if (!picked) return false;
         if (picked.peer) {
           host = picked.peer.host;
           presetHttpPort = picked.peer.httpPort;
@@ -142,7 +159,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         prompt: 'Enter your Android device Wi-Fi IP address shown in DroidBridge',
         placeHolder: '192.168.1.42'
       });
-      if (!host) return;
+      if (!host) return false;
     }
 
     const conf = vscode.workspace.getConfiguration('droidbridge');
@@ -155,11 +172,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         prompt: `Enter the 6-digit pairing code shown in DroidBridge on ${host}`,
         placeHolder: '123456'
       });
-      if (!code) return;
+      if (!code) return false;
       const pairRes = await mdns.pairWithCode(host, httpPort, code);
       if (!pairRes.ok || !pairRes.token) {
         void vscode.window.showErrorMessage(`Pairing failed: ${pairRes.error ?? 'Unknown error'}`);
-        return;
+        return false;
       }
       token = pairRes.token;
     }
@@ -175,13 +192,63 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         token
       });
       void vscode.window.showInformationMessage(`DroidBridge connected to ${bridge.connection?.name ?? host} via Wi-Fi.`);
+      return true;
     } catch (err) {
       await mdns.clearToken(host);
       void vscode.window.showErrorMessage(
         `Wi-Fi connection failed: ${err instanceof Error ? err.message : String(err)}`
       );
+      return false;
     }
   };
+
+  actions.setDeviceHooks({
+    listAvailableDevices: async () => {
+      const usbList = await adb.listDevices();
+      const activeId = bridge.connection?.id;
+      return [
+        ...usbList.map((d) => ({
+          id: `usb:${d.serial}`,
+          target: d.serial,
+          transport: 'usb',
+          model: d.model,
+          state: d.state,
+          active: activeId === `usb:${d.serial}`
+        })),
+        ...knownWifiDevices.map((w) => ({
+          id: w.id,
+          target: w.host,
+          transport: 'wifi',
+          model: w.serviceName,
+          state: 'lan',
+          active: activeId === w.id
+        }))
+      ];
+    },
+    switchToDevice: async (target: string) => {
+      const usbList = await adb.listDevices();
+      const usbMatch = usbList.find(
+        (d) => d.serial === target || `usb:${d.serial}` === target || d.model.toLowerCase() === target.toLowerCase()
+      );
+      if (usbMatch) {
+        const ok = await connectUsbDevice(usbMatch.serial, true);
+        return ok
+          ? { ok: true, id: `usb:${usbMatch.serial}`, name: bridge.connection?.name ?? usbMatch.model }
+          : { ok: false, error: `Failed to connect to USB device ${usbMatch.serial}` };
+      }
+
+      const wifiMatch = knownWifiDevices.find((w) => w.host === target || w.id === target);
+      if (wifiMatch || /^\d+\.\d+\.\d+\.\d+$/.test(target)) {
+        const host = wifiMatch?.host ?? target;
+        const ok = await connectWifiDevice(host, wifiMatch?.httpPort, wifiMatch?.wsPort);
+        return ok
+          ? { ok: true, id: `wifi:${host}`, name: bridge.connection?.name ?? host }
+          : { ok: false, error: `Failed to connect to Wi-Fi device ${host}` };
+      }
+
+      return { ok: false, error: `Unknown device target "${target}"` };
+    }
+  });
 
   context.subscriptions.push(
     adb,
@@ -193,6 +260,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     statusBar,
     sidebarProvider,
     telemetryProvider,
+    mdns.onDiscovered((devs) => {
+      knownWifiDevices = devs;
+    }),
     vscode.window.registerWebviewViewProvider(SidebarProvider.viewType, sidebarProvider, {
       webviewOptions: { retainContextWhenHidden: true }
     }),
@@ -200,6 +270,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       webviewOptions: { retainContextWhenHidden: true }
     }),
     bridge.onConnectionChanged(() => updateStatusBar()),
+    bridge.onNeedsUsbRefresh((serial) => {
+      const conf = vscode.workspace.getConfiguration('droidbridge');
+      void adb.setupUsbPlugAndPlay(
+        serial,
+        conf.get<number>('wsPort', 8765),
+        conf.get<number>('httpPort', 8766),
+        false
+      );
+    }),
     bridge.onInstallStatus((st) => {
       const status = String(st.status ?? '');
       if (status === 'installed') {
@@ -237,6 +316,126 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         await connectWifiDevice(host, httpPort, wsPort);
       }
     ),
+    vscode.commands.registerCommand('droidbridge.switchDevice', async () => {
+      const usbList = await adb.listDevices();
+      const activeId = bridge.connection?.id;
+      const items: Array<vscode.QuickPickItem & { kindType: 'usb' | 'wifi' | 'scan'; target?: string; httpPort?: number; wsPort?: number }> = [
+        ...usbList
+          .filter((d) => d.state === 'device')
+          .map((d) => ({
+            label: `$(plug) ${d.model}`,
+            description: `USB • ${d.serial}${activeId === `usb:${d.serial}` ? ' (Active)' : ''}`,
+            kindType: 'usb' as const,
+            target: d.serial
+          })),
+        ...knownWifiDevices.map((w) => ({
+          label: `$(radio-tower) ${w.serviceName}`,
+          description: `Wi-Fi • ${w.host}:${w.wsPort}${activeId === w.id ? ' (Active)' : ''}`,
+          kindType: 'wifi' as const,
+          target: w.host,
+          httpPort: w.httpPort,
+          wsPort: w.wsPort
+        })),
+        {
+          label: '$(search) Scan & Pair New Wi-Fi Device…',
+          description: 'mDNS or Manual IP',
+          kindType: 'scan' as const
+        }
+      ];
+
+      const picked = await vscode.window.showQuickPick(items, {
+        placeHolder: 'Switch active DroidBridge phone (for Live Mirror & AI Agents)'
+      });
+      if (!picked) return;
+      if (picked.kindType === 'usb' && picked.target) {
+        await connectUsbDevice(picked.target);
+      } else if (picked.kindType === 'wifi' && picked.target) {
+        await connectWifiDevice(picked.target, picked.httpPort, picked.wsPort);
+      } else {
+        await connectWifiDevice();
+      }
+    }),
+    vscode.commands.registerCommand('droidbridge.grantPermissionsAdb', async (serial?: string) => {
+      const target =
+        serial ??
+        bridge.connection?.serial ??
+        (await adb.listDevices()).find((d) => d.state === 'device')?.serial;
+      if (!target) {
+        void vscode.window.showWarningMessage('Plug in an authorized USB debugging device to run ADB permission helpers.');
+        return;
+      }
+      const res = await adb.grantAllDebugPermissions(target);
+      if (bridge.isConnected) {
+        await bridge.fetchStatus().catch(() => undefined);
+      }
+      if (res.ok) {
+        void vscode.window.showInformationMessage(`ADB helpers complete: ${res.notes.join(' • ')}`);
+      } else {
+        void vscode.window.showWarningMessage(`ADB helpers could not complete: ${res.notes.join(' • ')}`);
+      }
+    }),
+    vscode.commands.registerCommand('droidbridge.rotateDevice', async (mode?: DeviceOrientationMode) => {
+      let chosen = mode;
+      if (!chosen) {
+        const pick = await vscode.window.showQuickPick(
+          [
+            { label: 'Portrait', value: 'portrait' as const },
+            { label: 'Landscape', value: 'landscape' as const },
+            { label: 'Auto-Rotate', value: 'auto' as const }
+          ],
+          { placeHolder: 'Select target Android screen orientation' }
+        );
+        if (!pick) return;
+        chosen = pick.value;
+      }
+      const res = await actions.setOrientation(chosen);
+      if (res.ok) {
+        void vscode.window.showInformationMessage(`Device orientation set to ${chosen}.`);
+      } else {
+        void vscode.window.showWarningMessage(String(res.error ?? 'Orientation change requires a USB ADB device.'));
+      }
+    }),
+    vscode.commands.registerCommand('droidbridge.pushClipboard', async () => {
+      if (!bridge.isConnected) {
+        void vscode.window.showWarningMessage('Connect a DroidBridge device first.');
+        return;
+      }
+      const res = await actions.pushHostClipboardToDevice();
+      if (res.ok) {
+        void vscode.window.showInformationMessage(`Sent desktop clipboard (${res.length ?? 0} chars) to phone.`);
+      } else {
+        void vscode.window.showErrorMessage(String(res.error ?? 'Failed to push clipboard.'));
+      }
+    }),
+    vscode.commands.registerCommand('droidbridge.pullClipboard', async () => {
+      if (!bridge.isConnected) {
+        void vscode.window.showWarningMessage('Connect a DroidBridge device first.');
+        return;
+      }
+      const res = await actions.pullDeviceClipboardToHost();
+      if (res.ok) {
+        void vscode.window.showInformationMessage(`Copied phone clipboard (${res.text.length} chars) to desktop.`);
+      } else {
+        void vscode.window.showErrorMessage('Failed to read phone clipboard.');
+      }
+    }),
+    vscode.commands.registerCommand('droidbridge.captureDebugBundle', async () => {
+      if (!bridge.isConnected) {
+        void vscode.window.showWarningMessage('Connect a DroidBridge device first.');
+        return;
+      }
+      const bundle = await actions.captureDebugBundle('manual');
+      const open = await vscode.window.showInformationMessage(
+        `Saved Debug Bundle (${path.basename(bundle.bundlePath)})`,
+        'Open JSON Bundle',
+        'Open Screenshot'
+      );
+      if (open === 'Open JSON Bundle') {
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(bundle.bundlePath));
+      } else if (open === 'Open Screenshot' && bundle.screenshotPath) {
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(bundle.screenshotPath));
+      }
+    }),
     vscode.commands.registerCommand('droidbridge.disconnect', () => {
       bridge.disconnect();
       void vscode.window.showInformationMessage('Disconnected from DroidBridge device.');
@@ -384,7 +583,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })
   );
 
-  adb.startWatching(3000);
+  adb.startWatching(2500);
 }
 
 export function deactivate(): void {
